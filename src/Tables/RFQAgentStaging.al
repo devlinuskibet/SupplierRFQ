@@ -12,6 +12,8 @@ enum 50300 "RFQ Agent Status"
     value(6; Failed) { }
 }
 
+// One company record follows the buyer's RFQ or copy review from intake to
+// approval. The linked PO number identifies a completed review on retries.
 table 50300 "RFQ Agent Staging"
 {
     DataClassification = CustomerContent;
@@ -32,10 +34,20 @@ table 50300 "RFQ Agent Staging"
         field(12; "Created PO No."; Code[20]) { Editable = false; }
         field(13; "Error Message"; Text[500]) { }
         field(14; "Source Purchase Order ID"; Guid) { Editable = false; }
+        // Assessment timing survives a worker restart. The token identifies
+        // the worker claim, and the cache preserves extracted evidence.
+        field(15; "Assessment Attempts"; Integer) { MinValue = 0; }
+        field(16; "Next Assessment At"; DateTime) { }
+        field(17; "Assessment Lease Until"; DateTime) { }
+        field(18; "Assessment Lease Token"; Guid) { }
+        field(19; "Extraction Cache JSON"; Blob) { }
+        field(20; "Submitted By"; Text[100]) { DataClassification = EndUserIdentifiableInformation; }
     }
     keys
     {
         key(PK; "Entry No.") { Clustered = true; }
+        key(Queue; Status, "Next Assessment At", "Entry No.") { }
+        key(Lease; Status, "Assessment Lease Until", "Entry No.") { }
     }
 
     // BC loads Blob columns lazily. Fetch just the requested column before reading
@@ -60,6 +72,11 @@ table 50300 "RFQ Agent Staging"
                     CalcFields("Proposed PO JSON");
                     "Proposed PO JSON".CreateInStream(Input, TextEncoding::UTF8);
                 end;
+            FieldNo("Extraction Cache JSON"):
+                begin
+                    CalcFields("Extraction Cache JSON");
+                    "Extraction Cache JSON".CreateInStream(Input, TextEncoding::UTF8);
+                end;
             else
                 Error('Unexpected RFQ document field.');
         end;
@@ -81,6 +98,7 @@ table 50300 "RFQ Agent Staging"
     var
         Output: OutStream;
     begin
+        // Replace the selected evidence or review document with a UTF-8 stream.
         case FieldNumber of
             FieldNo("Parsed Quotes JSON"):
                 begin
@@ -97,10 +115,26 @@ table 50300 "RFQ Agent Staging"
                     Clear("Proposed PO JSON");
                     "Proposed PO JSON".CreateOutStream(Output, TextEncoding::UTF8);
                 end;
+            FieldNo("Extraction Cache JSON"):
+                begin
+                    Clear("Extraction Cache JSON");
+                    "Extraction Cache JSON".CreateOutStream(Output, TextEncoding::UTF8);
+                end;
             else
                 Error('Unexpected RFQ document field.');
         end;
         Output.WriteText(Value);
+    end;
+
+    internal procedure ResetAssessment()
+    begin
+        // Requeue a reply or manual retry while retaining its uploaded evidence.
+        "Assessment Attempts" := 0;
+        "Next Assessment At" := 0DT;
+        "Assessment Lease Until" := 0DT;
+        Clear("Assessment Lease Token");
+        Clear("Error Message");
+        Status := Status::Queued;
     end;
 
     internal procedure PriceOverrideOnly(ComparisonText: Text): Boolean
@@ -110,6 +144,8 @@ table 50300 "RFQ Agent Staging"
         Member: JsonToken;
         PriceIssue: Label 'At least one price exceeds BC Last Direct Cost by more than 5%. A price override is required.', Locked = true;
     begin
+        // A saved comparison with only the price alert can use its mapped offers
+        // when an approver confirms the increase.
         if not "Has Price Alert" or not Matrix.ReadFrom(ComparisonText) then
             exit(false);
         if not Matrix.Get('issues', Member) or not Member.IsArray() then

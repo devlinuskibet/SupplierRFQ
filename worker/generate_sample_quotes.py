@@ -15,6 +15,7 @@ HEADINGS = ["Item No.", "Description", "Quantity", "Unit of measure", "Unit cost
 
 
 def write_pdf(path, lines):
+    """Write a supplier sample with selectable text for the PDF upload path."""
     # Use a standard PDF font and a selectable text layer. This exercises the
     # same pypdf path a supplier's searchable PDF uses without another dependency.
     writer = PdfWriter()
@@ -39,6 +40,7 @@ def write_pdf(path, lines):
 
 
 def write_xlsx(path, metadata, rows):
+    """Write the same quote structure into a workbook for the Excel upload path."""
     workbook = Workbook()
     sheet = workbook.active
     sheet.title = "Supplier Price List"
@@ -55,6 +57,7 @@ def write_xlsx(path, metadata, rows):
 
 
 def main():
+    """Read sample master data from BC and write three quotes locally."""
     bc = BusinessCentral()
     items = [
         item for item in bc.list("rfqItems", **{"$filter": "lastDirectCost gt 0", "$orderby": "no"})
@@ -67,6 +70,8 @@ def main():
     currency = setup[0]["localCurrencyCode"] if setup else ""
     OUTPUT.mkdir(exist_ok=True)
 
+    # Vary the offers so the buyer can see both a price increase and a quote
+    # with a description that needs matching to the BC catalog.
     for index, (letter, vendor, factors) in enumerate(zip(
         "ABC", vendors, [("0.98", "1.01"), ("1.12", "0.99"), ("1.02", "1.02")]
     )):

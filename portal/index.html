@@ -8,6 +8,7 @@
        remain under the local worker's origin. Local CSS covers offline use. -->
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/tailwindcss@2.2.19/dist/tailwind.min.css">
   <style>
+    /* Shared layout and controls for the purchasing workspace. */
     :root { color-scheme: light; --ink: #142534; --muted: #546676; --edge: #dce5e9; --brand: #075e59; --surface: #fff; --canvas: #f1f5f6; }
     * { box-sizing: border-box; }
     body { margin: 0; background: var(--canvas); color: var(--ink); font: 16px/1.55 "Instrument Sans","Segoe UI",sans-serif; }
@@ -44,7 +45,10 @@
     .section { margin-top: 17px; scroll-margin-top: 14px; }
     .heading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 13px; }
     label { display: block; font-size: 14px; font-weight: 650; margin-bottom: 5px; }
-    input[type=text],input[type=search],textarea { display: block; width: 100%; padding: 10px 11px; border: 1px solid #bccbd0; border-radius: 8px; background: #fcfefe; color: var(--ink); }
+    input[type=text],input[type=search],input[type=number],textarea { display: block; width: 100%; padding: 10px 11px; border: 1px solid #bccbd0; border-radius: 8px; background: #fcfefe; color: var(--ink); }
+    .proposal-grid input { min-width: 85px; }
+    .proposal-grid input[list] { min-width: 130px; }
+    .source-text { white-space: pre-wrap; max-height: 14rem; overflow: auto; font-size: .85rem; }
     textarea { resize: vertical; }
     .dropzone { display: grid; justify-items: center; gap: 6px; padding: 20px 10px; margin: 12px 0; border: 1px dashed #85aaa8; border-radius: 10px; background: #f5faf9; text-align: center; }
     .dropzone.active { border-color: #075e59; background: #dcf7ef; }
@@ -61,6 +65,7 @@
     .files { display: grid; gap: 6px; margin: 0 0 12px; padding: 0; list-style: none; }
     .files li { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 14px; overflow-wrap: anywhere; }
     .files button { background: white; border: 1px solid var(--edge); border-radius: 6px; min-width: 28px; color: var(--ink); }
+    /* Keep dense quote and order tables usable inside the review cards. */
     .scroll { overflow: auto; }
     .task-list { max-height: 308px; }
     .orders-list { max-height: 390px; }
@@ -81,7 +86,6 @@
     .review-form { margin-top: 18px; border-top: 1px solid var(--edge); padding-top: 15px; display: grid; gap: 9px; }
     .review-form > button { justify-self: start; }
     .check { display: flex; align-items: center; gap: 7px; }
-    .json { min-height: 172px; font: 14px/1.5 Consolas,monospace; }
     .matrix { margin-top: 16px; }
     .matrix td,.matrix th { min-width: 105px; }
     .num { font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -111,6 +115,7 @@
       <h1>Supplier RFQ comparison</h1>
       <p class="lead">Find existing purchase orders and compare supplier quotes with Business Central costs.</p>
       <div id="connection-note" class="notice" hidden></div>
+      <!-- Buyers search existing BC orders here to start a copy review. -->
       <section id="orders" class="section card" aria-labelledby="orders-title">
         <div class="heading"><h2 id="orders-title">Business Central purchase orders</h2></div>
         <form id="order-search" class="order-search" role="search" aria-label="Purchase orders">
@@ -131,6 +136,7 @@
         <div class="metric"><span>Orders created</span><b id="count-executed">—</b></div>
       </div>
       <div class="intake">
+        <!-- The buyer starts a quote-based RFQ by uploading supplier files. -->
         <section class="card" id="upload" aria-labelledby="upload-title">
           <div class="heading"><h2 id="upload-title">New RFQ</h2></div>
           <form id="upload-form">
@@ -147,6 +153,7 @@
             <div id="upload-message" class="notice" role="status" hidden></div>
           </form>
         </section>
+        <!-- Both roles monitor saved RFQs and choose a review from the queue. -->
         <section class="card" id="queue" aria-labelledby="queue-title">
           <div class="heading">
             <h2 id="queue-title">Review queue</h2>
@@ -155,6 +162,7 @@
           <div class="scroll task-list" id="tasks"></div>
         </section>
       </div>
+      <!-- The selected RFQ controls which review, retry, or approval actions appear. -->
       <section id="review" class="section card" aria-labelledby="review-title">
         <div class="heading"><h2 id="review-title">Order review</h2></div>
         <div id="review-message" class="notice" role="status" hidden></div>
@@ -164,6 +172,8 @@
   </div>
 </div>
 <script>
+  // Browser state tracks selected files, active reviews, and searches. BC
+  // supplies the persisted workflow state through the portal API.
   'use strict';
 
   const byId = id => document.getElementById(id);
@@ -176,6 +186,7 @@
   };
   const money = new Intl.NumberFormat(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 4 });
   const percent = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2, signDisplay: 'exceptZero' });
+  let roles = new Set();
   let files = [];
   let selectedId;
   let renderedVersion;
@@ -190,6 +201,7 @@
   // Supplier text, model output and BC descriptions are untrusted strings.
   // Construct DOM nodes and set textContent so extracted documents cannot
   // create JavaScript in the origin that submits Windows-authenticated writes.
+  // Render supplier names, filenames and evidence as text from the API.
   function node(tag, text, className) {
     const element = document.createElement(tag);
     if (text != null) element.textContent = text;
@@ -203,6 +215,7 @@
     element.hidden = !text;
   }
 
+  // The browser calls the local worker. The worker handles the BC connection.
   async function request(url, options) {
     const response = await fetch(url, { cache: 'no-store', ...options });
     const data = await response.json();
@@ -241,6 +254,7 @@
     }
   }
 
+  // File selection and removal happen locally until the buyer submits the RFQ.
   function showFiles() {
     const list = byId('files');
     list.replaceChildren();
@@ -284,6 +298,7 @@
     });
   }
 
+  // Submit both the RFQ title and supplier files, then open the queued review.
   byId('upload-form').onsubmit = async event => {
     event.preventDefault();
     const message = byId('upload-message');
@@ -311,6 +326,7 @@
     }
   };
 
+  // Selecting an RFQ resets the browser's edit state for the previous review.
   function selectTask(id) {
     if (selectedId === id) return;
     selectedId = id;
@@ -321,6 +337,7 @@
     renderSelected();
   }
 
+  // The queue and counters show the statuses returned by Business Central.
   function renderTasks(tasks) {
     const container = byId('tasks');
     byId('count-active').textContent = tasks.filter(task => ['Queued','Processing'].includes(task.status)).length;
@@ -348,6 +365,7 @@
     catch { return fallback; }
   }
 
+  // Display the worker's calculated comparisons and source excerpts together.
   function renderMatrix(matrix) {
     const section = node('div', null, 'matrix');
     const suppliers = matrix.suppliers || [];
@@ -368,13 +386,31 @@
         if (offer.variance != null) {
           price.append(node('span', percent.format(offer.variance) + '%', 'pill ' + (offer.priceAlert ? 'alert' : '')));
         }
-        price.append(node('span', 'Qty ' + offer.quantity, 'muted small'));
+        const quantity = offer.baseQuantity ?? offer.quantity;
+        price.append(node('span', 'Qty ' + quantity + ' ' + (item.baseUnitOfMeasure || ''), 'muted small'));
+        if (offer.quotedUnitCost != null) {
+          const quote = money.format(offer.quotedUnitCost) + ' ' + offer.currencyCode + ' / ' + offer.unitOfMeasure;
+          price.append(node('span', quote + (offer.discountPct ? ' · ' + offer.discountPct + '% discount' : ''), 'muted small'));
+        }
+        if (offer.agreement) {
+          price.append(node('span', 'BC agreement ' + money.format(offer.agreement.unitCost) +
+            ' · ' + offer.agreement.priceListCode +
+            (offer.agreement.minimumQuantity ? ' · min ' + offer.agreement.minimumQuantity + ' ' + offer.agreement.unitOfMeasure : ''), 'muted small'));
+        }
+        if (offer.evidence) {
+          const source = node('details');
+          source.append(node('summary', offer.evidence.label), node('pre', offer.evidence.text, 'source-text'));
+          price.append(source);
+        }
         return price;
       });
       const baseline = item.historicalCost > 0 ? money.format(item.historicalCost) : 'No history';
       cells(body.insertRow(), [description, node('span', baseline, 'num'), ...prices, winning?.vendorName]);
     }
-    cells(body.insertRow(), ['Complete quote total', '—', ...suppliers.map(supplier => {
+    if (suppliers.some(supplier => supplier.freightLocal)) {
+      cells(body.insertRow(), ['Freight', '—', ...suppliers.map(supplier => money.format(supplier.freightLocal || 0)), '—']);
+    }
+    cells(body.insertRow(), ['Complete quote total' + (matrix.asOfDate ? ' · landed' : ''), '—', ...suppliers.map(supplier => {
       if (supplier.totalCost == null) return '—';
       const recommended = supplier.key === matrix.winningSupplierKey;
       return node('strong', money.format(supplier.totalCost) + (recommended ? ' · Recommended' : ''), 'num');
@@ -397,6 +433,102 @@
     return input;
   }
 
+  // The approver can edit quote lines and search the BC item catalog.
+  // The submitted lines go back to the worker with the reviewed revision.
+  function quoteGrid(form, proposal, editable) {
+    const [table, body] = makeTable(['BC item', 'Quantity', 'Unit', 'Unit cost excl. VAT', 'Discount %']);
+    const lines = (proposal.lines || []).map((line, index) => {
+      const inputs = {};
+      for (const [key, label, numeric, max] of [
+        ['itemNo', 'Find BC item', false, 20], ['quantity', 'Quantity', true, 1e12],
+        ['unitOfMeasure', 'Unit', false, 10], ['unitCost', 'Unit cost', true, 1e12],
+        ['discountPct', 'Discount', true, 100],
+      ]) {
+        const input = node('input');
+        input.type = numeric ? 'number' : 'text';
+        input.value = line[key] ?? (key === 'discountPct' ? 0 : '');
+        input.setAttribute('aria-label', label + ', line ' + (index + 1));
+        input.readOnly = !editable;
+        input.required = key !== 'unitOfMeasure';
+        if (numeric) {
+          input.step = 'any';
+          input.min = key === 'quantity' ? '0.00000001' : '0';
+          input.max = max;
+        } else input.maxLength = max;
+        input.addEventListener('input', () => { editing = true; });
+        inputs[key] = input;
+      }
+      const items = node('datalist');
+      items.id = 'quote-items-' + index;
+      inputs.itemNo.setAttribute('list', items.id);
+      inputs.itemNo.placeholder = 'Item code or name';
+      // A description search may be longer than the actual selected item code.
+      inputs.itemNo.maxLength = 100;
+      let timer;
+      let options = [];
+      inputs.itemNo.addEventListener('input', () => {
+        clearTimeout(timer);
+        const query = inputs.itemNo.value.trim();
+        const selected = options.find(item => item.no === query);
+        if (selected) {
+          if (selected.no !== line.itemNo) inputs.unitOfMeasure.value = selected.baseUnitOfMeasure || '';
+          return;
+        }
+        items.replaceChildren();
+        if (!query) return;
+        timer = setTimeout(async () => {
+          try {
+            const matches = await request(routes + '/items?q=' + encodeURIComponent(query));
+            // Discard results if the approver has already typed a new search.
+            if (inputs.itemNo.value.trim() !== query) return;
+            options = matches;
+            items.replaceChildren(...matches.map(item => {
+              const option = node('option', item.description);
+              option.value = item.no;
+              return option;
+            }));
+          } catch (error) {
+            notice(byId('review-message'), error.message, 'error');
+          }
+        }, 240);
+      });
+      const item = node('div');
+      item.append(inputs.itemNo, items);
+      cells(body.insertRow(), [item, inputs.quantity, inputs.unitOfMeasure, inputs.unitCost, inputs.discountPct]);
+      return inputs;
+    });
+    const scroll = node('div', null, 'matrix scroll proposal-grid');
+    scroll.append(table);
+    const freight = proposal.freightCost ? ' · Freight ' + money.format(proposal.freightCost) : '';
+    form.append(node('p', 'Supplier ' + proposal.vendorNo + ' · ' + (proposal.currencyCode || 'LCY') + freight), scroll);
+    return () => lines.map(inputs => Object.fromEntries(Object.entries(inputs).map(([key, input]) =>
+      [key, input.type === 'number' ? input.valueAsNumber : input.value.trim().toUpperCase()])));
+  }
+
+  // Fetch the selected RFQ's BC audit entries when the user opens its history.
+  function reviewAudit(taskId) {
+    const details = node('details');
+    details.append(node('summary', 'RFQ audit history'));
+    details.addEventListener('toggle', async () => {
+      if (!details.open || details.children.length > 1) return;
+      try {
+        const events = await request(routes + '/tasks/' + taskId + '/audit');
+        const [table, body] = makeTable(['Date and time', 'Event', 'Actor', 'Order', 'Details']);
+        for (const event of events) {
+          cells(body.insertRow(), [new Date(event.recordedAt).toLocaleString(), event.eventName,
+            event.portalActor || event.businessCentralUser, event.purchaseOrderNo || '—', event.details || '—']);
+        }
+        const scroll = node('div', null, 'matrix scroll');
+        scroll.append(table);
+        details.append(events.length ? scroll : node('p', 'No audit entries recorded for this RFQ.'));
+      } catch (error) {
+        notice(byId('review-message'), error.message, 'error');
+      }
+    });
+    return details;
+  }
+
+  // A reorder displays the source snapshot. BC copies the approved source lines.
   function renderCopyReview(proposal) {
     const summary = node('div');
     summary.append(node('p', `Supplier ${proposal.vendorName || proposal.vendorNo} · ${proposal.currencyCode || 'LCY'}`));
@@ -414,6 +546,8 @@
     return summary;
   }
 
+  // Render actions from both the saved BC status and the user's portal roles.
+  // Keep in-progress edits visible if a newer BC revision arrives.
   function renderSelected() {
     const task = latestTasks.find(entry => entry.id === selectedId);
     if (!task || task.reviewVersion === renderedVersion) return;
@@ -440,24 +574,60 @@
       content.append(list);
     }
     if (task.createdPoNo) content.append(node('p', 'Purchase order ' + task.createdPoNo, 'notice success'));
+    content.append(reviewAudit(task.id));
+    if (task.status === 'Queued' && task.assessmentAttempts > 0 && task.nextAssessmentAt) {
+      content.append(node('p', 'Next attempt after ' + new Date(task.nextAssessmentAt).toLocaleString()));
+    }
+    if ((task.status === 'Failed' || (task.status === 'InterventionRequired' && !task.priceOverrideOnly)) &&
+        !isCopy && roles.has('buyer')) {
+      const retry = node('button', 'Retry assessment', 'button secondary');
+      retry.onclick = async () => {
+        retry.disabled = true;
+        try {
+          await post(routes + '/tasks/' + task.id + '/retry', {reviewVersion: task.reviewVersion});
+          notice(byId('review-message'), 'The saved quotes are queued for reassessment.', 'success');
+          editing = false;
+          await refresh(false);
+        } catch (error) {
+          notice(byId('review-message'), error.message, 'error');
+        } finally {
+          retry.disabled = false;
+        }
+      };
+      content.append(retry);
+    }
+    // An older failed assessment may still have a comparison waiting on a
+    // price-only reply, which an approver can confirm from the saved review.
     const canResumePriceReview = task.status === 'Failed' && task.priceOverrideOnly;
     if (!['PendingReview','InterventionRequired'].includes(task.status) && !canResumePriceReview) return;
 
     const form = node('form', null, 'review-form');
     const isApproval = task.status === 'PendingReview';
+    const canSubmit = isApproval || task.priceOverrideOnly ? roles.has('approver') : roles.has('buyer') || roles.has('approver');
     let field;
     let checkbox;
+    let getLines;
     if (isApproval && !isCopy) {
-      field = reviewField(form, 'Proposed purchase order JSON', 'proposal', JSON.stringify(proposal, null, 2));
-      field.className = 'json';
-    } else if (!isApproval) {
+      getLines = quoteGrid(form, proposal, canSubmit);
+      if (canSubmit) {
+        field = reviewField(form, 'Approval note', 'approval-note', '');
+        field.placeholder = 'Explain any line edits or price override.';
+        field.maxLength = 1024;
+        const label = node('label', null, 'check');
+        checkbox = node('input');
+        checkbox.type = 'checkbox';
+        checkbox.onchange = () => { editing = true; };
+        label.append(checkbox, node('span', 'Confirm price increases over 5% on this order'));
+        form.append(label);
+      }
+    } else if (!isApproval && canSubmit) {
       const currentNote = task.humanOverrideNote || '';
       const labelText = task.priceOverrideOnly ? 'Price override note' : 'Clarification or override note';
       field = reviewField(form, labelText, 'override-note', currentNote.replace(priceOverride, ''));
       field.required = true;
       field.maxLength = 1024;
       field.placeholder = 'Enter a BC item number, confirm a quantity, or explain an approved increase.';
-      if (task.hasPriceAlert) {
+      if (task.hasPriceAlert && roles.has('approver')) {
         const label = node('label', null, 'check');
         checkbox = node('input');
         checkbox.type = 'checkbox';
@@ -467,6 +637,10 @@
         label.append(checkbox, node('span', 'Approve price increases above 5% for this RFQ'));
         form.append(label);
       }
+    }
+    if (!canSubmit) {
+      if (isApproval && !isCopy) content.append(form);
+      return;
     }
     const interventionLabel = task.priceOverrideOnly ? 'Confirm price override' : 'Submit intervention reply';
     const submitLabel = isApproval ? 'Approve & Create Purchase Order in BC' : interventionLabel;
@@ -486,8 +660,9 @@
         const body = {reviewVersion: task.reviewVersion};
         if (isApproval) {
           if (!isCopy) {
-            JSON.parse(field.value);
-            body.proposedPoJson = field.value;
+            body.lines = getLines();
+            body.changeNote = field.value;
+            body.approvePriceIncreases = checkbox.checked;
           }
           submit.textContent = 'Creating purchase order…';
           form.setAttribute('aria-busy', 'true');
@@ -523,6 +698,7 @@
     content.append(form);
   }
 
+  // Create from order saves a review first. A separate approval creates the PO.
   async function createCopyReview(order, button) {
     if (draftingOrder) return;
     draftingOrder = true;
@@ -560,11 +736,13 @@
       copy.setAttribute('aria-label', `Create from order ${order.no}`);
       copy.onclick = () => createCopyReview(order, copy);
       cells(body.insertRow(), [order.no, order.buyFromVendorName || order.buyFromVendorNo,
-        order.orderDate, statusPill(order.status), node('span', amount, 'num'), copy]);
+        order.orderDate, statusPill(order.status), node('span', amount, 'num'), roles.has('buyer') ? copy : '—']);
     }
     destination.replaceChildren(table);
   }
 
+  // Ask the worker to search BC for the complete query, even when the matching
+  // order was outside the most recent purchase orders shown in the browser.
   async function refreshOrders(query = orderSearch) {
     if (ordersRequest && query === orderSearch) return;
     ordersRequest?.abort();
@@ -616,6 +794,7 @@
     refreshOrders('');
   };
 
+  // Refresh the connection indicator and queue while preserving the active review.
   async function refresh(includeOrders = true) {
     if (includeOrders) refreshOrders();
     if (refreshing) return;
@@ -643,7 +822,13 @@
   }
 
   byId('refresh').onclick = () => refresh();
-  refresh();
+  // Render the role-specific controls after loading the signed-in session.
+  request(routes + '/session').then(session => {
+    roles = new Set(session.roles);
+    byId('upload').hidden = !roles.has('buyer');
+    document.querySelector('a[href="#upload"]').hidden = !roles.has('buyer');
+    refresh();
+  }).catch(error => notice(byId('connection-note'), error.message, 'error'));
   setInterval(() => {
     if (!document.hidden && !byId('review-content').querySelector('form[aria-busy="true"]')) {
       // Keep the default listing current without running every field filter

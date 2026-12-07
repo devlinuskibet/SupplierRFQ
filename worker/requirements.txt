@@ -1,10 +1,13 @@
+# Local portal, API and multipart supplier uploads.
 fastapi
 uvicorn
 python-multipart
+# Business Central Windows authentication and model configuration.
 requests
 requests-negotiate-sspi
 openai
 python-dotenv
+# Local quote document extraction.
 pypdf
 openpyxl
 

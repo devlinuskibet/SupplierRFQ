@@ -2,16 +2,19 @@
 // records the source document and line revisions before any order is created.
 codeunit 50304 "RFQ Purchase Order Copy"
 {
-    internal procedure CreateReview(SourceOrder: Record "Purchase Header"; var Draft: Record "RFQ Agent Staging"; DraftId: Guid)
+    internal procedure CreateReview(SourceOrder: Record "Purchase Header"; var Draft: Record "RFQ Agent Staging"; DraftId: Guid; PortalActor: Text)
     var
         Snapshot: Text;
     begin
+        // The buyer selects an existing order. Save its lines and revisions
+        // as a pending review for an approver.
         SourceOrder.TestField("Document Type", SourceOrder."Document Type"::Order);
         SourceOrder.TestField("Buy-from Vendor No.");
         Snapshot := BuildSnapshot(SourceOrder, false);
 
         Draft.Init();
         Draft.SystemId := DraftId;
+        Draft."Submitted By" := CopyStr(PortalActor, 1, MaxStrLen(Draft."Submitted By"));
         Draft."RFQ Title" := CopyStr(StrSubstNo('Copy purchase order %1', SourceOrder."No."), 1, MaxStrLen(Draft."RFQ Title"));
         Draft."Source Purchase Order ID" := SourceOrder.SystemId;
         Draft.Validate("Selected Vendor No.", SourceOrder."Buy-from Vendor No.");
@@ -79,6 +82,8 @@ codeunit 50304 "RFQ Purchase Order Copy"
         LinesJSON: JsonArray;
         Result: Text;
     begin
+        // Use the same snapshot for portal display and for the revision check
+        // immediately before copying the source.
         FilterOrderLines(Line, SourceOrder);
         if LockLines then
             Line.ReadIsolation(IsolationLevel::UpdLock);
@@ -112,6 +117,7 @@ codeunit 50304 "RFQ Purchase Order Copy"
 
     local procedure FilterOrderLines(var Line: Record "Purchase Line"; Header: Record "Purchase Header")
     begin
+        // Match both key fields because other document types can reuse a number.
         Line.SetRange("Document Type", Header."Document Type");
         Line.SetRange("Document No.", Header."No.");
     end;

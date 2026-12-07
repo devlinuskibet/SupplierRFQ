@@ -26,6 +26,7 @@ APPROVAL = "/api/portal/tasks/{}/approve"
 
 
 def extraction(evidence=True):
+    """Supply fixed model output for the three generated quote files."""
     specs = [
         ("USD", 2, 50, "BOX", 10, 10, {"page": 1}, 2),
         ("GBP", 10, 7.5, "EA", 0, 0, {"sheet": "Supplier Price List", "row": 2}, 0),
@@ -44,6 +45,8 @@ def extraction(evidence=True):
 
 
 class FakeBC:
+    """Simulate company data, RFQ revisions, and BC actions without a server."""
+
     def __init__(self):
         self.tasks = {}
         self.events = []
@@ -103,6 +106,7 @@ class FakeBC:
         return deepcopy(self.tasks[str(task_id)])
 
     def patch_task(self, snapshot, values):
+        # Mirror the revision check so a stale worker cannot overwrite a claim.
         stored = self.tasks[snapshot["id"]]
         if snapshot["@odata.etag"] != stored["@odata.etag"]:
             raise BCError(412, "Changed")
@@ -115,6 +119,7 @@ class FakeBC:
         return deepcopy(stored)
 
     def action(self, task_id, name, *, portalActor, **args):
+        """Simulate the human review actions called by the portal service."""
         if name == "createCopyReview":
             self.events.append({"eventName": "Copy review submitted", "portalActor": portalActor})
             self.new_task(args["draftId"], status="PendingReview", sourceOrderId=str(task_id))
@@ -134,12 +139,15 @@ class FakeBC:
             self.patch_task(stored, {"status": "Executed", "createdPoNo": "101",
                                      "proposedPoJson": args["proposedPoJson"]})
             if self.approval_error:
+                # Simulate a lost response after BC has already saved the PO.
                 raise self.approval_error
         else:
             raise AssertionError(name)
 
 
 class WorkflowTests(unittest.TestCase):
+    """Exercise browser-facing routes and assessment against synthetic data."""
+
     def setUp(self):
         self.bc = FakeBC()
         self.access = PortalAccess(None)
@@ -149,6 +157,7 @@ class WorkflowTests(unittest.TestCase):
         self.client = self.enterContext(TestClient(agent.app, base_url="http://localhost"))
 
     def upload(self):
+        """Submit PDF, XLSX and CSV fixtures through the same route as a buyer."""
         with TemporaryDirectory() as directory:
             pdf, xlsx = (Path(directory) / name for name in ("vendor-a.pdf", "vendor-b.xlsx"))
             write_pdf(pdf, ["Synthetic quote", "I1 Wheel 2 BOX 50 USD"])
@@ -162,10 +171,12 @@ class WorkflowTests(unittest.TestCase):
         return response.json()["id"]
 
     def run_assessment(self, task_id, extractor=None):
+        """Process the saved RFQ without contacting a model provider."""
         process_task(self.bc, task_id, extractor or Mock(return_value=extraction()), NOW)
         return self.bc.task(task_id)
 
     def approval_ready(self):
+        """Move a quote through intervention to the approver's review."""
         task_id = self.upload()
         task = self.run_assessment(task_id)
         reply = self.client.post(f"/api/portal/tasks/{task_id}/intervene", json={

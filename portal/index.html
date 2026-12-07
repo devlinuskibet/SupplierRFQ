@@ -8,6 +8,7 @@
        remain under the local worker's origin. Local CSS covers offline use. -->
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/tailwindcss@2.2.19/dist/tailwind.min.css">
   <style>
+    /* Shared layout and controls for the purchasing workspace. */
     :root { color-scheme: light; --ink: #142534; --muted: #546676; --edge: #dce5e9; --brand: #075e59; --surface: #fff; --canvas: #f1f5f6; }
     * { box-sizing: border-box; }
     body { margin: 0; background: var(--canvas); color: var(--ink); font: 16px/1.55 "Instrument Sans","Segoe UI",sans-serif; }
@@ -64,6 +65,7 @@
     .files { display: grid; gap: 6px; margin: 0 0 12px; padding: 0; list-style: none; }
     .files li { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 14px; overflow-wrap: anywhere; }
     .files button { background: white; border: 1px solid var(--edge); border-radius: 6px; min-width: 28px; color: var(--ink); }
+    /* Keep dense quote and order tables usable inside the review cards. */
     .scroll { overflow: auto; }
     .task-list { max-height: 308px; }
     .orders-list { max-height: 390px; }
@@ -113,6 +115,7 @@
       <h1>Supplier RFQ comparison</h1>
       <p class="lead">Find existing purchase orders and compare supplier quotes with Business Central costs.</p>
       <div id="connection-note" class="notice" hidden></div>
+      <!-- Buyers search existing BC orders here to start a copy review. -->
       <section id="orders" class="section card" aria-labelledby="orders-title">
         <div class="heading"><h2 id="orders-title">Business Central purchase orders</h2></div>
         <form id="order-search" class="order-search" role="search" aria-label="Purchase orders">
@@ -133,6 +136,7 @@
         <div class="metric"><span>Orders created</span><b id="count-executed">—</b></div>
       </div>
       <div class="intake">
+        <!-- The buyer starts a quote-based RFQ by uploading supplier files. -->
         <section class="card" id="upload" aria-labelledby="upload-title">
           <div class="heading"><h2 id="upload-title">New RFQ</h2></div>
           <form id="upload-form">
@@ -149,6 +153,7 @@
             <div id="upload-message" class="notice" role="status" hidden></div>
           </form>
         </section>
+        <!-- Both roles monitor saved RFQs and choose a review from the queue. -->
         <section class="card" id="queue" aria-labelledby="queue-title">
           <div class="heading">
             <h2 id="queue-title">Review queue</h2>
@@ -157,6 +162,7 @@
           <div class="scroll task-list" id="tasks"></div>
         </section>
       </div>
+      <!-- The selected RFQ controls which review, retry, or approval actions appear. -->
       <section id="review" class="section card" aria-labelledby="review-title">
         <div class="heading"><h2 id="review-title">Order review</h2></div>
         <div id="review-message" class="notice" role="status" hidden></div>
@@ -166,6 +172,8 @@
   </div>
 </div>
 <script>
+  // Browser state tracks selected files, active reviews, and searches. BC
+  // supplies the persisted workflow state through the portal API.
   'use strict';
 
   const byId = id => document.getElementById(id);
@@ -193,6 +201,7 @@
   // Supplier text, model output and BC descriptions are untrusted strings.
   // Construct DOM nodes and set textContent so extracted documents cannot
   // create JavaScript in the origin that submits Windows-authenticated writes.
+  // Render supplier names, filenames and evidence as text from the API.
   function node(tag, text, className) {
     const element = document.createElement(tag);
     if (text != null) element.textContent = text;
@@ -206,6 +215,7 @@
     element.hidden = !text;
   }
 
+  // The browser calls the local worker. The worker handles the BC connection.
   async function request(url, options) {
     const response = await fetch(url, { cache: 'no-store', ...options });
     const data = await response.json();
@@ -244,6 +254,7 @@
     }
   }
 
+  // File selection and removal happen locally until the buyer submits the RFQ.
   function showFiles() {
     const list = byId('files');
     list.replaceChildren();
@@ -287,6 +298,7 @@
     });
   }
 
+  // Submit both the RFQ title and supplier files, then open the queued review.
   byId('upload-form').onsubmit = async event => {
     event.preventDefault();
     const message = byId('upload-message');
@@ -314,6 +326,7 @@
     }
   };
 
+  // Selecting an RFQ resets the browser's edit state for the previous review.
   function selectTask(id) {
     if (selectedId === id) return;
     selectedId = id;
@@ -324,6 +337,7 @@
     renderSelected();
   }
 
+  // The queue and counters show the statuses returned by Business Central.
   function renderTasks(tasks) {
     const container = byId('tasks');
     byId('count-active').textContent = tasks.filter(task => ['Queued','Processing'].includes(task.status)).length;
@@ -351,6 +365,7 @@
     catch { return fallback; }
   }
 
+  // Display the worker's calculated comparisons and source excerpts together.
   function renderMatrix(matrix) {
     const section = node('div', null, 'matrix');
     const suppliers = matrix.suppliers || [];
@@ -418,6 +433,8 @@
     return input;
   }
 
+  // The approver can edit quote lines and search the BC item catalog.
+  // The submitted lines go back to the worker with the reviewed revision.
   function quoteGrid(form, proposal, editable) {
     const [table, body] = makeTable(['BC item', 'Quantity', 'Unit', 'Unit cost excl. VAT', 'Discount %']);
     const lines = (proposal.lines || []).map((line, index) => {
@@ -462,6 +479,7 @@
         timer = setTimeout(async () => {
           try {
             const matches = await request(routes + '/items?q=' + encodeURIComponent(query));
+            // Discard results if the approver has already typed a new search.
             if (inputs.itemNo.value.trim() !== query) return;
             options = matches;
             items.replaceChildren(...matches.map(item => {
@@ -487,6 +505,7 @@
       [key, input.type === 'number' ? input.valueAsNumber : input.value.trim().toUpperCase()])));
   }
 
+  // Fetch the selected RFQ's BC audit entries when the user opens its history.
   function reviewAudit(taskId) {
     const details = node('details');
     details.append(node('summary', 'RFQ audit history'));
@@ -509,6 +528,7 @@
     return details;
   }
 
+  // A reorder displays the source snapshot. BC copies the approved source lines.
   function renderCopyReview(proposal) {
     const summary = node('div');
     summary.append(node('p', `Supplier ${proposal.vendorName || proposal.vendorNo} · ${proposal.currencyCode || 'LCY'}`));
@@ -526,6 +546,8 @@
     return summary;
   }
 
+  // Render actions from both the saved BC status and the user's portal roles.
+  // Keep in-progress edits visible if a newer BC revision arrives.
   function renderSelected() {
     const task = latestTasks.find(entry => entry.id === selectedId);
     if (!task || task.reviewVersion === renderedVersion) return;
@@ -574,6 +596,8 @@
       };
       content.append(retry);
     }
+    // An older failed assessment may still have a comparison waiting on a
+    // price-only reply, which an approver can confirm from the saved review.
     const canResumePriceReview = task.status === 'Failed' && task.priceOverrideOnly;
     if (!['PendingReview','InterventionRequired'].includes(task.status) && !canResumePriceReview) return;
 
@@ -674,6 +698,7 @@
     content.append(form);
   }
 
+  // Create from order saves a review first. A separate approval creates the PO.
   async function createCopyReview(order, button) {
     if (draftingOrder) return;
     draftingOrder = true;
@@ -716,6 +741,8 @@
     destination.replaceChildren(table);
   }
 
+  // Ask the worker to search BC for the complete query, even when the matching
+  // order was outside the most recent purchase orders shown in the browser.
   async function refreshOrders(query = orderSearch) {
     if (ordersRequest && query === orderSearch) return;
     ordersRequest?.abort();
@@ -767,6 +794,7 @@
     refreshOrders('');
   };
 
+  // Refresh the connection indicator and queue while preserving the active review.
   async function refresh(includeOrders = true) {
     if (includeOrders) refreshOrders();
     if (refreshing) return;
@@ -794,6 +822,7 @@
   }
 
   byId('refresh').onclick = () => refresh();
+  // Render the role-specific controls after loading the signed-in session.
   request(routes + '/session').then(session => {
     roles = new Set(session.roles);
     byId('upload').hidden = !roles.has('buyer');

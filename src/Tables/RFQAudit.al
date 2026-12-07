@@ -1,3 +1,4 @@
+// Each row records one workflow event and its link to an RFQ or purchase order.
 table 50301 "RFQ Audit Entry"
 {
     Caption = 'RFQ Audit Entry';
@@ -23,6 +24,7 @@ table 50301 "RFQ Audit Entry"
     }
 }
 
+// Record events inside the BC operation that changes the workflow state.
 codeunit 50305 "RFQ Audit"
 {
     Permissions = tabledata "RFQ Audit Entry" = i;
@@ -35,6 +37,8 @@ codeunit 50305 "RFQ Audit"
         Entry."RFQ Entry No." := Task."Entry No.";
         Entry."Event" := EventName;
         Entry."Recorded At" := CurrentDateTime();
+        // The BC identity and the portal identity are separate. Native BC
+        // actions identify the user through the BC session.
         Entry."BC User" := CopyStr(UserId(), 1, MaxStrLen(Entry."BC User"));
         Entry."Portal Actor" := CopyStr(Actor, 1, MaxStrLen(Entry."Portal Actor"));
         Entry."Details" := CopyStr(Detail, 1, MaxStrLen(Entry."Details"));

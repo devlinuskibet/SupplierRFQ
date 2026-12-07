@@ -14,6 +14,8 @@ load_dotenv(Path(__file__).with_name(".env"))
 
 
 class BCError(RuntimeError):
+    """Keep the HTTP status and BC error code available to the caller."""
+
     def __init__(self, status, detail, *, code=""):
         self.status = status
         self.code = code
@@ -21,6 +23,8 @@ class BCError(RuntimeError):
 
     @property
     def is_lock_conflict(self):
+        # A temporary SQL lock can be retried during assessment. A conflict
+        # caused by a newer RFQ revision needs a fresh read instead.
         if self.status != 409:
             return False
         code = self.code.casefold().replace("_", "")
@@ -33,6 +37,8 @@ class BCError(RuntimeError):
 
 
 class BusinessCentral:
+    """Make BC requests with the worker's Windows identity in one company."""
+
     def __init__(self):
         self.server = os.getenv("BC_SERVER", "http://localhost:7048/BC280").rstrip("/")
         self.company = os.getenv("BC_COMPANY_ID", "").strip()
@@ -86,6 +92,7 @@ class BusinessCentral:
         return response.json() if response.content else None
 
     def company_id(self):
+        """Use the configured company GUID or discover it on a single-company server."""
         if not self.company:
             companies = self.collection(f"{self.server}/api/v2.0/companies", limit=2)
             if len(companies) != 1:
@@ -97,12 +104,14 @@ class BusinessCentral:
             raise BCError(503, "BC_COMPANY_ID must be a Business Central company GUID.") from exc
 
     def url(self, segment):
+        """Address an entity in this extension's company-scoped BC API."""
         return (
             f"{self.server}/api/customSolutions/procurement/v1.0/"
             f"companies({self.company_id()})/{segment}"
         )
 
     def collection(self, url, *, params=None, limit=None):
+        """Follow BC's continuation links while respecting the caller's row limit."""
         records = []
         while url:
             page = self.request("GET", url, params=params)
@@ -115,9 +124,11 @@ class BusinessCentral:
         return records
 
     def list(self, entity, *, limit=None, **params):
+        """Read a collection with the supplied OData query parameters."""
         return self.collection(self.url(entity), params=params, limit=limit)
 
     def task(self, task_id):
+        """Read one RFQ with the revision used for its next conditional update."""
         return self.request("GET", self.url(f"rfqTasks({task_id})"))
 
     def patch_task(self, snapshot, values):
@@ -131,6 +142,7 @@ class BusinessCentral:
         )
 
     def action(self, record_id, name, *, entity="rfqTasks", read_timeout=30, **arguments):
+        """Invoke a BC action on a specific record, such as a human approval."""
         return self.request(
             "POST", self.url(f"{entity}({record_id})/Microsoft.NAV.{name}"),
             read_timeout=read_timeout, json=arguments,
@@ -138,6 +150,7 @@ class BusinessCentral:
 
 
 def odata_text(value):
+    """Quote user-entered search text for an OData filter expression."""
     return "'" + value.replace("'", "''") + "'"
 
 

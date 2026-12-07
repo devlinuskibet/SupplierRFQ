@@ -1,2 +1,3 @@
+# Install the worker and its in-process API test client.
 -r requirements.txt
 httpx2

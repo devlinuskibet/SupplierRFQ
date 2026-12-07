@@ -1,4 +1,9 @@
-"""Recover BC-backed assessment jobs without retrying any purchase-order write."""
+"""Move saved RFQs from the BC queue through assessment and back to review.
+
+Uploads, replies, and retries wake this worker. Polling also picks up jobs
+after a missed webhook or expired lease. The approver uses a separate path
+to create a purchase order.
+"""
 
 import asyncio
 import json
@@ -15,6 +20,8 @@ from worker.bc import BCError, BusinessCentral
 from worker.quotes import PRICE_OVERRIDE, assess, encode, reviewed_price_quotes
 
 LOG = logging.getLogger(__name__)
+# The queue runs in the worker, but BC stores the lease and retry schedule
+# so another worker instance can recover them after a restart.
 POLL_SECONDS = 15
 LEASE_MINUTES = 15
 MAX_ATTEMPTS = 4
@@ -23,14 +30,17 @@ TRANSIENT_STATUS = {408, 429, 500, 502, 503, 504}
 
 
 def utc_now():
+    """Use a common clock for BC queue comparisons and retry scheduling."""
     return datetime.now(timezone.utc)
 
 
 def bc_datetime(value):
+    """Serialize a UTC timestamp for an OData filter or record update."""
     return value.isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
 def elapsed(value, now):
+    """Treat an unset deadline as eligible for processing now."""
     if not value:
         return True
     timestamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
@@ -55,6 +65,7 @@ def retry_delay(error, attempts, now):
 
 
 def assessment_failure(error, attempts, now):
+    """Return a delayed retry or a failure that the buyer can review."""
     status = getattr(error, "status", None) or getattr(error, "status_code", None)
     if status == 429:
         detail = "The model service rate-limited this assessment (429)."
@@ -75,6 +86,7 @@ def assessment_failure(error, attempts, now):
 
 
 def patch_snapshot(bc, snapshot, values):
+    """Obtain the new BC revision after a write, including empty responses."""
     updated = bc.patch_task(snapshot, values)
     if updated and updated.get("@odata.etag"):
         return updated
@@ -82,6 +94,7 @@ def patch_snapshot(bc, snapshot, values):
 
 
 def process_task(bc, task_id, extract, now=None):
+    """Claim one saved RFQ, obtain extraction evidence, and publish its review."""
     now = now or utc_now()
     task = bc.task(task_id)
     status = task["status"]
@@ -112,6 +125,8 @@ def process_task(bc, task_id, extract, now=None):
         stored_cache = json.loads(snapshot.get("extractionCacheJson") or "{}")
         if not isinstance(stored_cache, dict):
             stored_cache = {}
+        # Clarifications can change the extraction, so cache by evidence,
+        # model configuration, schema version, and the current reviewer note.
         cache_key = sha256(encode([
             EXTRACTION_VERSION, os.getenv("LLM_BASE_URL", ""), os.getenv("LLM_MODEL", ""), docs, note,
         ]).encode()).hexdigest()
@@ -122,12 +137,16 @@ def process_task(bc, task_id, extract, now=None):
                 # A manual retry without a price approval returns to review.
                 bc.patch_task(snapshot, {"status": "InterventionRequired", "errorMessage": ""})
                 return
+            # A price-only reply authorizes a comparison already made. Older
+            # RFQs can recover the mapped offers from the saved matrix.
             extraction = stored_cache if stored_cache.get("quotes") else reviewed_price_quotes(snapshot, docs)
         else:
             extraction = extract(bc, docs, note)
         if not isinstance(extraction, dict) or not isinstance(extraction.get("quotes"), list):
             raise ValueError("The model did not return a valid quote extraction.")
         if stored_cache != {**extraction, "key": cache_key}:
+            # Save extraction before reading BC costs so a later catalog or
+            # pricing failure can retry the comparison with the same evidence.
             snapshot = patch_snapshot(bc, snapshot, {
                 "extractionCacheJson": encode({**extraction, "key": cache_key}),
                 "leaseUntil": bc_datetime(utc_now() + timedelta(minutes=LEASE_MINUTES)),
@@ -147,6 +166,7 @@ def process_task(bc, task_id, extract, now=None):
 
 
 def drain_queue(extract):
+    """Collect due jobs and expired claims from the configured BC company."""
     bc = BusinessCentral()
     now = bc_datetime(utc_now())
     for expression in (
@@ -161,6 +181,7 @@ def drain_queue(extract):
 
 
 async def run_queue(wake, extract):
+    """Wait for a wake-up signal or poll interval between queue passes."""
     while True:
         wake.clear()
         try:

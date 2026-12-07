@@ -2,6 +2,8 @@
 
 from worker.bc import BCError, BusinessCentral
 
+# Select a few required fields from each route so the check catches an older
+# extension or an account missing access without writing to the company.
 REQUIRED_ENTITIES = {
     "rfqTasks": "id,reviewVersion,assessmentAttempts,leaseUntil,extractionCacheJson,submittedBy",
     "rfqCompanySettings": "id,localCurrencyCode,purchasingWorkDate",
@@ -16,6 +18,7 @@ REQUIRED_ENTITIES = {
 
 
 def verify(bc):
+    """Probe the API shape and read permissions for the selected company."""
     for entity, fields in REQUIRED_ENTITIES.items():
         try:
             bc.list(entity, **{"$top": 1, "$select": fields})
@@ -24,6 +27,7 @@ def verify(bc):
 
 
 def main():
+    """Run the installation check with the same BC settings as the worker."""
     bc = BusinessCentral()
     verify(bc)
     print(f"RFQ extension API and company read permissions verified for {bc.company_id()}.")

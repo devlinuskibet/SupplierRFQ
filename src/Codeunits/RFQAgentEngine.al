@@ -1,13 +1,16 @@
-// The reviewer invokes this transaction explicitly. No worker identity or model
-// tool can turn an assessment into a purchase order as part of analysis.
+// This executor runs after an explicit approval in the portal or BC monitor.
+// The assessment flow only prepares the proposal the approver sees.
 codeunit 50300 "RFQ PO Proposal Executor"
 {
     procedure CreatePurchaseOrderFromStaging(var StagingRec: Record "RFQ Agent Staging")
     begin
+        // The native BC monitor approves the stored proposal directly.
         StagingRec.LockSnapshot(StagingRec.SystemRowVersion);
         CreateLockedPurchaseOrder(StagingRec, StagingRec.ReadBlobText(StagingRec.FieldNo("Proposed PO JSON")), '', '', false);
     end;
 
+    // Keep the new order, executed RFQ state, and audit entry in one transaction
+    // so the caller can confirm the result from the RFQ.
     [CommitBehavior(CommitBehavior::Error)]
     internal procedure CreateLockedPurchaseOrder(var StagingRec: Record "RFQ Agent Staging"; ProposalText: Text; PortalActor: Text; ApprovalNote: Text; ApprovePriceIncreases: Boolean)
     var
@@ -18,6 +21,8 @@ codeunit 50300 "RFQ PO Proposal Executor"
     begin
         StagingRec.TestField(Status, StagingRec.Status::PendingReview);
         StagingRec.TestField("Created PO No.", '');
+        // A quote proposal carries the approved lines. A reorder uses BC's
+        // native copy path against the saved source document.
         if IsNullGuid(StagingRec."Source Purchase Order ID") then begin
             if StrLen(ApprovalNote) > 1024 then
                 Error('Shorten the approval note to 1024 characters.');
@@ -58,6 +63,7 @@ codeunit 50300 "RFQ PO Proposal Executor"
         FreightCost: Decimal;
         LineNo: Integer;
     begin
+        // Validate the reviewed supplier and order terms before inserting lines.
         Proposal.ReadFrom(ProposalText);
         VendorNo := Proposal.GetText('vendorNo');
         if StrLen(VendorNo) > MaxStrLen(Vendor."No.") then
@@ -138,6 +144,8 @@ codeunit 50300 "RFQ PO Proposal Executor"
         PurchLine.Validate("No.", Item."No.");
         PurchLine.Validate("Unit of Measure Code", UnitOfMeasureCode);
         PurchLine.Validate(Quantity, Qty);
+        // Recheck against the current item cost after BC resolves the UOM
+        // and the purchase header's exchange rate.
         if PurchLine."Qty. per Unit of Measure" <= 0 then
             Error('Check the unit of measure for %1.', ItemNo);
         NetBaseLCY := Cost * (1 - Discount / 100) / PurchLine."Qty. per Unit of Measure";
@@ -159,6 +167,7 @@ codeunit 50300 "RFQ PO Proposal Executor"
     var
         PurchLine: Record "Purchase Line";
     begin
+        // Record quoted freight as its own line on the buyer's configured account.
         PurchLine.Init();
         PurchLine."Document Type" := Header."Document Type";
         PurchLine."Document No." := Header."No.";
@@ -173,6 +182,7 @@ codeunit 50300 "RFQ PO Proposal Executor"
     end;
 }
 
+// Record submissions when BC saves them and notify the worker about queued RFQs.
 codeunit 50301 "RFQ Agent Events"
 {
     [EventSubscriber(ObjectType::Table, Database::"RFQ Agent Staging", 'OnAfterInsertEvent', '', false, false)]
@@ -218,6 +228,7 @@ codeunit 50301 "RFQ Agent Events"
     end;
 }
 
+// The scheduler sends a wake-up signal after the RFQ transaction commits.
 codeunit 50302 "RFQ Webhook Dispatcher"
 {
     TableNo = "RFQ Agent Staging";
@@ -250,6 +261,7 @@ codeunit 50302 "RFQ Webhook Dispatcher"
     end;
 }
 
+// Surface delivery problems on the queued review so the buyer can see them.
 codeunit 50303 "RFQ Webhook Error"
 {
     TableNo = "RFQ Agent Staging";

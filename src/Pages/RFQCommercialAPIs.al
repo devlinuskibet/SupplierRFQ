@@ -1,3 +1,5 @@
+// rfqPurchasePrices supplies active item purchase agreements to the worker.
+// The worker applies the vendor, date and quantity terms during comparison.
 page 50306 "RFQ Purchase Price API"
 {
     PageType = API;
@@ -42,6 +44,7 @@ page 50306 "RFQ Purchase Price API"
     var
         VATPostingSetup: Record "VAT Posting Setup";
     begin
+        // Supply a net benchmark when the agreement's VAT setup permits it.
         NetUnitCost := Rec."Direct Unit Cost";
         CanCompareUnitCost := not Rec."Price Includes VAT";
         if CanCompareUnitCost then
@@ -59,6 +62,7 @@ page 50306 "RFQ Purchase Price API"
         CanCompareUnitCost: Boolean;
 }
 
+// rfqItemUnitsOfMeasure lets the worker compare quotes for different pack sizes.
 page 50307 "RFQ Item Unit of Measure API"
 {
     PageType = API;
@@ -86,6 +90,8 @@ page 50307 "RFQ Item Unit of Measure API"
     }
 }
 
+// rfqCurrencyRates exposes the company-currency value of one foreign currency
+// unit. The worker selects the rate in effect on the comparison date.
 page 50308 "RFQ Currency Rate API"
 {
     PageType = API;
@@ -114,6 +120,7 @@ page 50308 "RFQ Currency Rate API"
 
     trigger OnAfterGetRecord()
     begin
+        // Use BC's exchange-rate calculation for the row's effective date.
         AmountPerUnit := 0;
         if Rec."Exchange Rate Amount" <> 0 then
             AmountPerUnit := Rec.ExchangeAmtFCYToLCY(Rec."Starting Date", Rec."Currency Code", 1, Rec.ExchangeRate(Rec."Starting Date", Rec."Currency Code"));

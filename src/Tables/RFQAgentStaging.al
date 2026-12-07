@@ -12,6 +12,8 @@ enum 50300 "RFQ Agent Status"
     value(6; Failed) { }
 }
 
+// One company record follows the buyer's RFQ or copy review from intake to
+// approval. The linked PO number identifies a completed review on retries.
 table 50300 "RFQ Agent Staging"
 {
     DataClassification = CustomerContent;
@@ -32,6 +34,8 @@ table 50300 "RFQ Agent Staging"
         field(12; "Created PO No."; Code[20]) { Editable = false; }
         field(13; "Error Message"; Text[500]) { }
         field(14; "Source Purchase Order ID"; Guid) { Editable = false; }
+        // Assessment timing survives a worker restart. The token identifies
+        // the worker claim, and the cache preserves extracted evidence.
         field(15; "Assessment Attempts"; Integer) { MinValue = 0; }
         field(16; "Next Assessment At"; DateTime) { }
         field(17; "Assessment Lease Until"; DateTime) { }
@@ -94,6 +98,7 @@ table 50300 "RFQ Agent Staging"
     var
         Output: OutStream;
     begin
+        // Replace the selected evidence or review document with a UTF-8 stream.
         case FieldNumber of
             FieldNo("Parsed Quotes JSON"):
                 begin
@@ -123,6 +128,7 @@ table 50300 "RFQ Agent Staging"
 
     internal procedure ResetAssessment()
     begin
+        // Requeue a reply or manual retry while retaining its uploaded evidence.
         "Assessment Attempts" := 0;
         "Next Assessment At" := 0DT;
         "Assessment Lease Until" := 0DT;
@@ -138,6 +144,8 @@ table 50300 "RFQ Agent Staging"
         Member: JsonToken;
         PriceIssue: Label 'At least one price exceeds BC Last Direct Cost by more than 5%. A price override is required.', Locked = true;
     begin
+        // A saved comparison with only the price alert can use its mapped offers
+        // when an approver confirms the increase.
         if not "Has Price Alert" or not Matrix.ReadFrom(ComparisonText) then
             exit(false);
         if not Matrix.Get('issues', Member) or not Member.IsArray() then

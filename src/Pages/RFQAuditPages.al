@@ -1,3 +1,4 @@
+// BC users open this list from Tell Me to review activity across the company.
 page 50309 "Supplier RFQ Audit Entries"
 {
     PageType = List;
@@ -25,6 +26,7 @@ page 50309 "Supplier RFQ Audit Entries"
     }
 }
 
+// rfqAuditEntries is the read-only source for the selected RFQ's portal history.
 page 50310 "RFQ Audit Entry API"
 {
     PageType = API;

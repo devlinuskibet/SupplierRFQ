@@ -1,4 +1,8 @@
-"""Extract document content locally and keep company data and price rules in BC."""
+"""Turn uploaded documents into evidence and compare offers using BC data.
+
+Extraction proposes matches. This module verifies those matches and applies
+the pricing rules before returning a review and a possible purchase proposal.
+"""
 
 import csv
 import json
@@ -24,6 +28,7 @@ PRICE_OVERRIDE_ISSUE = "At least one price exceeds BC Last Direct Cost by more t
 
 
 def encode(value):
+    """Serialize evidence and proposals as compact JSON for BC text fields."""
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
 
 
@@ -72,6 +77,7 @@ def extract_quote(filename, data):
 
 
 def budget_rows(rows):
+    """Keep sheet row numbers for evidence links and bound extraction size."""
     result, size = [], 0
     for row_no, row in enumerate(rows, 1):
         if row_no > 10_000 or len(row) > 100:
@@ -86,6 +92,7 @@ def budget_rows(rows):
 
 
 def catalog_number(value):
+    """Normalize a candidate code to the size supported by BC catalog fields."""
     if not isinstance(value, str):
         return None
     number = value.strip().upper()
@@ -97,6 +104,7 @@ def catalog_number(value):
 
 
 def lookup_catalog(bc, entity, text_field, query):
+    """Try an exact BC code first, then search the catalog's descriptive field."""
     query = query.strip()
     if not query or len(query.encode("utf-16-le", errors="surrogatepass")) > 2 * BC_CATALOG_TEXT_LENGTH:
         return []
@@ -111,14 +119,17 @@ def lookup_catalog(bc, entity, text_field, query):
 
 
 def lookup_bc_items(bc, query):
+    """Look up potential item matches by BC item number or description."""
     return lookup_catalog(bc, "rfqItems", "description", query)
 
 
 def lookup_bc_vendors(bc, query):
+    """Look up potential suppliers by BC vendor number or name."""
     return lookup_catalog(bc, "rfqVendors", "name", query)
 
 
 def decimal_value(raw):
+    """Convert a price or quantity to a finite decimal for purchasing calculations."""
     if isinstance(raw, bool):
         raise ValueError("Expected a decimal value.")
     try:
@@ -131,6 +142,7 @@ def decimal_value(raw):
 
 
 def quote_number(raw, default=0, maximum=Decimal("1000000000000")):
+    """Read an optional nonnegative quote term with a field-specific bound."""
     value = decimal_value(default if raw is None else raw)
     if not 0 <= value <= maximum:
         raise ValueError("A quote amount, quantity, or discount is outside supported limits.")
@@ -138,6 +150,7 @@ def quote_number(raw, default=0, maximum=Decimal("1000000000000")):
 
 
 def source_reference(document, pointer):
+    """Build the reviewer-visible excerpt from an actual page or sheet row."""
     if not isinstance(pointer, dict):
         return None
     for page in document.get("pages", []):
@@ -153,6 +166,7 @@ def source_reference(document, pointer):
 
 
 def master_record(bc, entity, number, cache):
+    """Verify a proposed match and reuse the result for this assessment."""
     number = catalog_number(number)
     if number is None:
         return None
@@ -202,6 +216,7 @@ def reviewed_price_quotes(snapshot, documents):
 
 
 def effective_rate(bc, currency, lcy, as_of, cache):
+    """Find the BC rate effective on the comparison date for one quote currency."""
     if not currency or currency == lcy:
         return Decimal(1)
     if len(currency) > 10:
@@ -219,6 +234,7 @@ def effective_rate(bc, currency, lcy, as_of, cache):
 
 
 def unit_factor(bc, item_no, uom, base_uom, cache):
+    """Read how many base units BC counts in one unit of the quoted measure."""
     if not uom or uom == base_uom:
         return Decimal(1)
     if len(uom) > 10:
@@ -235,12 +251,15 @@ def unit_factor(bc, item_no, uom, base_uom, cache):
 
 
 def active_agreement(bc, item, vendor_no, base_quantity, as_of, lcy, cache):
+    """Find the lowest applicable BC agreement cost per base unit."""
     item_no = item["no"]
     key = ("agreement", item_no)
     if key not in cache:
         cache[key] = bc.list("rfqPurchasePrices", **{"$filter": f"itemNo eq {odata_text(item_no)}"})
     base_uom = item.get("baseUnitOfMeasure") or ""
     prices, discounts = [], []
+    # Agreement terms must apply to the vendor, work date, and quantity.
+    # Convert the agreement quantity break and cost with the same BC units.
     for line in cache[key]:
         source = line["sourceType"].lower().replace("_x0020_", "").replace("_", "").replace(" ", "")
         specific_vendor = source == "vendor" and line["sourceNo"] == vendor_no
@@ -269,6 +288,7 @@ def active_agreement(bc, item, vendor_no, base_quantity, as_of, lcy, cache):
         return None
     choices = []
     for cost, discount, line in prices:
+        # A matching standalone discount can apply when the price permits it.
         if line["allowLineDiscount"]:
             applicable_discounts = (amount for amount, currency, uom in discounts
                                     if currency in ("", line["currencyCode"])
@@ -286,7 +306,8 @@ def assess(bc, documents, extraction, note):
     if not isinstance(extracted, list) or any(not isinstance(quote, dict) for quote in extracted):
         raise ValueError("The model did not return a supplier quote array.")
 
-    # Use each upload's index because suppliers can submit files with identical names.
+    # Use upload position to associate model output with the original evidence.
+    # Suppliers can submit files that share a filename.
     by_document = defaultdict(list)
     for quote in extracted:
         index = quote.get("documentIndex")
@@ -320,6 +341,7 @@ def assess(bc, documents, extraction, note):
             "lines": {},
         }
         suppliers.append(supplier)
+        # A supplier's currency and tax treatment apply across its quote.
         try:
             rate = effective_rate(bc, currency, lcy, as_of, cache)
             vat_factor = Decimal(1)
@@ -366,6 +388,8 @@ def assess(bc, documents, extraction, note):
             except ValueError as error:
                 issues.append(f"{label}: {error}")
                 continue
+            # Preserve the original order units and net quoted cost for the
+            # proposal. Base units and local currency are for comparison.
             base_quantity = quantity * factor
             net_cost = cost * (1 - discount / 100) * rate / factor
             variance = (net_cost - baseline) * 100 / baseline if baseline > 0 else None
@@ -397,6 +421,7 @@ def assess(bc, documents, extraction, note):
                        for key, offer in offers.items()},
         })
 
+    # Rank the complete baskets by landed cost, including supplier freight.
     candidates = []
     for supplier in suppliers:
         lines = supplier["lines"]
@@ -424,6 +449,8 @@ def assess(bc, documents, extraction, note):
         "rows": rows, "issues": issues,
         "winningSupplierKey": winner["key"] if winner and not issues else None,
     }
+    # The browser can display the matrix during intervention. A purchase
+    # proposal becomes available once all assessment issues are resolved.
     proposal = {}
     if not issues:
         proposal = {

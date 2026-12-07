@@ -6,6 +6,8 @@ codeunit 50304 "RFQ Purchase Order Copy"
     var
         Snapshot: Text;
     begin
+        // The buyer selects an existing order. Save its lines and revisions
+        // as a pending review for an approver.
         SourceOrder.TestField("Document Type", SourceOrder."Document Type"::Order);
         SourceOrder.TestField("Buy-from Vendor No.");
         Snapshot := BuildSnapshot(SourceOrder, false);
@@ -80,6 +82,8 @@ codeunit 50304 "RFQ Purchase Order Copy"
         LinesJSON: JsonArray;
         Result: Text;
     begin
+        // Use the same snapshot for portal display and for the revision check
+        // immediately before copying the source.
         FilterOrderLines(Line, SourceOrder);
         if LockLines then
             Line.ReadIsolation(IsolationLevel::UpdLock);
@@ -113,6 +117,7 @@ codeunit 50304 "RFQ Purchase Order Copy"
 
     local procedure FilterOrderLines(var Line: Record "Purchase Line"; Header: Record "Purchase Header")
     begin
+        // Match both key fields because other document types can reuse a number.
         Line.SetRange("Document Type", Header."Document Type");
         Line.SetRange("Document No.", Header."No.");
     end;

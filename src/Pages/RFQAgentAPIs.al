@@ -1,5 +1,6 @@
-// SystemId survives renumbering and is unique within the company. Use it for
-// OData URLs, and leave BC's native @odata.etag in charge of conditional updates.
+// rfqTasks is the worker's company-scoped API for uploads, queue updates,
+// and human review actions. SystemId identifies the RFQ in URLs, and BC's
+// native ETag protects conditional assessment writes.
 page 50300 "RFQ Agent Task API"
 {
     PageType = API;
@@ -81,6 +82,8 @@ page 50300 "RFQ Agent Task API"
 
     trigger OnAfterGetRecord()
     begin
+        // The worker and portal see the stored JSON and the revision needed
+        // to submit a review of this exact record.
         ParsedQuotes := Rec.ReadBlobText(Rec.FieldNo("Parsed Quotes JSON"));
         ComparisonMatrix := Rec.ReadBlobText(Rec.FieldNo("Comparison Matrix JSON"));
         PriceOverrideOnly := Rec.PriceOverrideOnly(ComparisonMatrix);
@@ -91,6 +94,8 @@ page 50300 "RFQ Agent Task API"
 
     trigger OnInsertRecord(BelowxRec: Boolean): Boolean
     begin
+        // A buyer's quote upload enters the worker queue. Order copies enter
+        // through the purchase order API's separate copy review action.
         Rec.TestField(Status, Rec.Status::Queued);
         Rec.TestField("RFQ Title");
         exit(true);
@@ -123,6 +128,8 @@ page 50300 "RFQ Agent Task API"
         exit(true);
     end;
 
+    // The worker calls this bound action after the portal approver submits
+    // the reviewed revision and any edited quote lines.
     [ServiceEnabled]
     procedure ApproveAndCreatePO(var ActionContext: WebServiceActionContext; expectedVersion: Text; proposedPoJson: Text; portalActor: Text; approvalNote: Text; approvePriceIncreases: Boolean)
     var
@@ -133,6 +140,8 @@ page 50300 "RFQ Agent Task API"
         SetUpdated(ActionContext);
     end;
 
+    // Keep the buyer's clarification or the approver's override on the RFQ
+    // and audit it as part of the same requeue operation.
     [ServiceEnabled]
     procedure SubmitInterventionReply(var ActionContext: WebServiceActionContext; expectedVersion: Text; humanOverrideNote: Text; portalActor: Text)
     var
@@ -158,6 +167,7 @@ page 50300 "RFQ Agent Task API"
         SetUpdated(ActionContext);
     end;
 
+    // A buyer can reassess a saved quote RFQ after a failure or intervention.
     [ServiceEnabled]
     procedure RetryAssessment(var ActionContext: WebServiceActionContext; expectedVersion: Text; portalActor: Text)
     var
@@ -190,6 +200,7 @@ page 50300 "RFQ Agent Task API"
 
     local procedure SetUpdated(var ActionContext: WebServiceActionContext)
     begin
+        // Report the RFQ as the updated entity so the client can refresh it.
         ActionContext.SetObjectType(ObjectType::Page);
         ActionContext.SetObjectId(Page::"RFQ Agent Task API");
         ActionContext.AddEntityKey(Rec.FieldNo(SystemId), Rec.SystemId);
@@ -197,6 +208,8 @@ page 50300 "RFQ Agent Task API"
     end;
 }
 
+// rfqItems feeds read-only model lookups, cost comparisons and the portal's
+// BC item search.
 page 50301 "RFQ Item Cost API"
 {
     PageType = API;
@@ -230,6 +243,7 @@ page 50301 "RFQ Item Cost API"
 
 }
 
+// rfqVendors lets the worker validate supplier matches against the company catalog.
 page 50302 "RFQ Vendor API"
 {
     PageType = API;
@@ -259,6 +273,8 @@ page 50302 "RFQ Vendor API"
 
 }
 
+// rfqPurchaseOrders supplies the buyer's order list and search results.
+// Its bound action snapshots a selected order as a separate RFQ review.
 page 50303 "RFQ Purchase Order API"
 {
     PageType = API;

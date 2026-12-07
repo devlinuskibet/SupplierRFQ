@@ -1,5 +1,5 @@
-// Last Direct Cost uses company-local currency. Read the setup before
-// comparing quoted prices or setting currency on the approved order.
+// rfqCompanySettings tells the worker the company currency for Last Direct
+// Cost comparisons and the BC session work date for effective prices and rates.
 page 50305 "RFQ Company Settings API"
 {
     PageType = API;

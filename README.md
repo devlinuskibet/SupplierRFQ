@@ -9,6 +9,34 @@ Supplier RFQ Comparison Agent is a local purchasing portal connected to Microsof
 
 In both workflows, a person reviews and approves the draft. Business Central then creates a new open purchase order and records its number in the portal. The model extracts evidence and looks up BC records. Approval and purchase order creation run in Business Central.
 
+## Who does what
+
+The purchasing organization is the customer. Its buyer and approver use the portal or the relevant Business Central pages.
+
+| Participant | Role in the workflow |
+| --- | --- |
+| Supplier | Sends the purchasing organization a quote with items, quantities, and prices. |
+| Buyer | Uploads the supplier quotes or selects an existing BC order to copy. Clarifies missing details and can retry a saved RFQ. |
+| Approver | Reviews the comparison or source order, confirms price overrides, and authorizes creation of the purchase order. |
+| Browser client | Displays the review queue, comparisons, and role-specific controls. Sends each review action with the BC revision the user saw. |
+| Python worker | Validates portal requests, reads and writes RFQ records through BC's API, and processes the saved assessment queue. |
+| Extraction model | Receives extracted quote text or rows and the reviewer's clarification. Suggests catalog matches through read-only item and vendor lookups. |
+| Business Central | Stores the RFQ, comparison, and audit trail. Checks approval against the current revision and creates the open purchase order. |
+
+## Follow a request through the code
+
+| User action or event | Code path |
+| --- | --- |
+| **Open the portal** | [The browser page](portal/index.html) loads its session, queue, and orders from [the FastAPI service](worker/agent.py). [Portal access](worker/portal_access.py) resolves buyer and approver roles. [The BC client](worker/bc.py) makes company-scoped requests using the worker's Windows identity. |
+| **Submit supplier quotes** | The browser posts multipart files to `POST /api/portal/upload-rfq`. The worker extracts evidence with [the quote parser](worker/quotes.py) and saves a `Queued` record through [the RFQ task API](src/Pages/RFQAgentAPIs.al). |
+| **Assess a queued RFQ** | [BC's dispatcher](src/Codeunits/RFQAgentEngine.al) wakes [the assessment worker](worker/assessment_queue.py), which also polls for due jobs and expired claims. The worker claims the RFQ, extracts or reuses saved evidence, and compares the quotes using [BC pricing data](src/Pages/RFQCommercialAPIs.al). BC saves the result as `InterventionRequired`, `PendingReview`, or a queued retry or failure. |
+| **Submit a clarification, override, or retry** | The browser posts to `/api/portal/tasks/{id}/intervene` or `/api/portal/tasks/{id}/retry`. The worker checks the actor and revision before calling the BC action that requeues the existing RFQ. |
+| **Create from an existing order** | The buyer selects an order from `GET /api/portal/purchase-orders`. The browser posts to `/api/portal/purchase-orders/{id}/copy-review`. [The AL copy code](src/Codeunits/RFQPurchaseOrderCopy.al) saves the order's header and line revisions as a pending review. |
+| **Approve a purchase** | The portal calls `POST /api/portal/tasks/{id}/approve`, or a native BC approver acts from [the monitor](src/Pages/RFQAgentMonitor.al). [The BC executor](src/Codeunits/RFQAgentEngine.al) checks the reviewed revision, creates the quoted or copied order, and saves its number and the audit entry. |
+| **Review past activity** | The portal reads `GET /api/portal/tasks/{id}/audit`. Native BC users can open [Supplier RFQ Audit Entries](src/Pages/RFQAuditPages.al). Both views read the events saved by [the audit code](src/Tables/RFQAudit.al). |
+
+[app.json](app.json) registers the BC extension's identity, version and object range. [The VS Code launch profile](.vscode/launch.json) targets the local BC developer service, and [the worker environment example](worker/.env.example) lists the runtime settings.
+
 ## Start the app
 
 Open PowerShell at the repository root. Start the local Business Central 28 service (`BC280`) and use a Windows account with access to the target Business Central company. If you already have a running worker, stop it with **Ctrl+C** in its terminal before starting it again.

@@ -1,3 +1,4 @@
+// Give native BC reviewers read access to the RFQ and audit lists.
 permissionset 50300 "RFQ MONITOR"
 {
     Assignable = true;
@@ -9,6 +10,7 @@ permissionset 50300 "RFQ MONITOR"
         page "Supplier RFQ Audit Entries" = X;
 }
 
+// Add the executor and audit path for users who approve from the BC monitor.
 permissionset 50301 "RFQ APPROVE"
 {
     Assignable = true;
@@ -23,6 +25,8 @@ permissionset 50301 "RFQ APPROVE"
         codeunit "RFQ Agent Events" = X;
 }
 
+// Give the worker's Windows account access to the extension API and scheduler.
+// The portal checks buyer and approver roles before invoking write actions.
 permissionset 50302 "RFQ PORTAL SERVICE"
 {
     Assignable = true;

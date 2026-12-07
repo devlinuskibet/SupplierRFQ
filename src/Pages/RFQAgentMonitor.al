@@ -44,6 +44,7 @@ page 50304 "Supplier RFQ Agent Monitor"
                 var
                     Executor: Codeunit "RFQ PO Proposal Executor";
                 begin
+                    // Native approvers use the same locked PO executor as the portal.
                     Executor.CreatePurchaseOrderFromStaging(Rec);
                     CurrPage.Update(false);
                 end;

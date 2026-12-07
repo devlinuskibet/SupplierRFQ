@@ -17,15 +17,20 @@ ROLES = {"buyer", "approver"}
 
 @dataclass(frozen=True)
 class Principal:
+    """Represent the name and roles the portal has verified for this request."""
+
     name: str
     roles: frozenset[str]
 
 
 def password_hash(password, salt):
+    """Derive a salted digest for account setup and sign-in verification."""
     return pbkdf2_hmac("sha256", password.encode(), salt, ITERATIONS)
 
 
 class PortalAccess:
+    """Resolve local development access or verify a named portal account."""
+
     def __init__(self, configuration):
         self.accounts = {}
         if configuration is None:
@@ -46,6 +51,7 @@ class PortalAccess:
             self.accounts[name] = (Principal(name, roles), salt, digest)
 
     def authenticate(self, authorization):
+        """Resolve the browser's Basic credentials to a configured principal."""
         if self.local:
             return self.local
         method, _, credentials = authorization.partition(" ")
@@ -55,6 +61,7 @@ class PortalAccess:
             name, password = base64.b64decode(credentials, validate=True).decode().split(":", 1)
         except (ValueError, binascii.Error):
             return None
+        # Do the same password calculation for unknown usernames.
         account = self.accounts.get(name)
         principal, salt, expected = account or (None, bytes(16), bytes(32))
         if compare_digest(password_hash(password, salt), expected):
@@ -63,6 +70,7 @@ class PortalAccess:
 
 
 def main():
+    """Let an administrator generate one hashed account entry for the worker."""
     if len(sys.argv) < 3:
         raise SystemExit("Usage: python -m worker.portal_access USER buyer|approver [buyer|approver]")
     name, *roles = sys.argv[1:]

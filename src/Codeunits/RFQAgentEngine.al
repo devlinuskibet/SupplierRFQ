@@ -101,3 +101,96 @@ codeunit 50300 "RFQ PO Proposal Executor"
         PurchLine.Insert(true);
     end;
 }
+
+codeunit 50301 "RFQ Agent Events"
+{
+    [EventSubscriber(ObjectType::Table, Database::"RFQ Agent Staging", 'OnAfterInsertEvent', '', false, false)]
+    local procedure AfterInsert(var Rec: Record "RFQ Agent Staging"; RunTrigger: Boolean)
+    begin
+        if (not Rec.IsTemporary()) and (Rec.Status = Rec.Status::Queued) then
+            Schedule(Rec);
+    end;
+
+    [EventSubscriber(ObjectType::Table, Database::"RFQ Agent Staging", 'OnAfterModifyEvent', '', false, false)]
+    local procedure AfterModify(var Rec: Record "RFQ Agent Staging"; var xRec: Record "RFQ Agent Staging"; RunTrigger: Boolean)
+    begin
+        // The API can also requeue a failed review whose saved comparison
+        // needs only a human price override.
+        if not Rec.IsTemporary() and (xRec.Status in [xRec.Status::InterventionRequired, xRec.Status::Failed]) and (Rec.Status = Rec.Status::Queued) then
+            Schedule(Rec);
+    end;
+
+    [EventSubscriber(ObjectType::Table, Database::"RFQ Agent Staging", 'OnBeforeModifyEvent', '', false, false)]
+    local procedure LoadPriorStatus(var Rec: Record "RFQ Agent Staging"; var xRec: Record "RFQ Agent Staging"; RunTrigger: Boolean)
+    begin
+        // Programmatic Modify can supply the new record as xRec. Load the
+        // persisted value before a potential requeue so the after-event sees
+        // the actual transition, including calls from a bound action.
+        if not Rec.IsTemporary() and (Rec.Status = Rec.Status::Queued) then
+            xRec.Get(Rec."Entry No.");
+    end;
+
+    local procedure Schedule(Task: Record "RFQ Agent Staging")
+    begin
+        // Scheduling joins the original transaction. A rolled-back upload must
+        // never notify Python, and a committed task must have a durable dispatch.
+        TaskScheduler.CreateTask(Codeunit::"RFQ Webhook Dispatcher", Codeunit::"RFQ Webhook Error",
+            true, CompanyName(), CurrentDateTime(), Task.RecordId());
+    end;
+}
+
+codeunit 50302 "RFQ Webhook Dispatcher"
+{
+    TableNo = "RFQ Agent Staging";
+
+    trigger OnRun()
+    var
+        Client: HttpClient;
+        Body: HttpContent;
+        Headers: HttpHeaders;
+        Response: HttpResponseMessage;
+        Payload: JsonObject;
+        Serialized: Text;
+    begin
+        if Rec.Status <> Rec.Status::Queued then
+            exit;
+        Payload.Add('taskSystemId', Format(Rec.SystemId, 0, 4));
+        Payload.Add('rfqTitle', Rec."RFQ Title");
+        Payload.Add('parsedQuotesJson', Rec.ReadBlobText(Rec.FieldNo("Parsed Quotes JSON")));
+        Payload.Add('humanOverrideNote', Rec."Human Override Note");
+        Payload.WriteTo(Serialized);
+        Body.WriteFrom(Serialized);
+        Body.GetHeaders(Headers);
+        Headers.Remove('Content-Type');
+        Headers.Add('Content-Type', 'application/json; charset=utf-8');
+        // Release SQL before waiting on the loopback service. The worker reads
+        // this committed company row and claims it using its OData ETag.
+        Commit();
+        if not Client.Post('http://127.0.0.1:8020/webhook/rfq-task', Body, Response) then
+            Error('RFQ worker unreachable. Check port 8020 and extension HttpClient permission.');
+        if not Response.IsSuccessStatusCode() then
+            Error('RFQ worker returned HTTP %1.', Response.HttpStatusCode());
+    end;
+}
+
+codeunit 50303 "RFQ Webhook Error"
+{
+    TableNo = "RFQ Agent Staging";
+
+    trigger OnRun()
+    var
+        Failure: Text;
+    begin
+        Failure := GetLastErrorText();
+        Rec.LockTable();
+        Rec.Get(Rec."Entry No.");
+        // The worker might have claimed the task before the HTTP response was
+        // lost. Leave newer workflow state intact on a dispatch failure.
+        if Rec.Status <> Rec.Status::Queued then
+            exit;
+        Rec.Status := Rec.Status::Failed;
+        Rec."Error Message" := CopyStr(Failure, 1, MaxStrLen(Rec."Error Message"));
+        Rec.Modify(true);
+    end;
+}
+

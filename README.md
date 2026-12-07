@@ -4,10 +4,10 @@ Supplier RFQ Comparison Agent is a local purchasing portal connected to Microsof
 
 | Workflow | What it does |
 | --- | --- |
-| **Compare supplier quotes** | Upload PDF, Excel, or CSV quotes. The portal extracts the quoted lines, matches suppliers and items to Business Central records, compares prices with historical costs, and proposes an order. Price increases above 5% and unresolved matches need your review. |
+| **Compare supplier quotes** | Upload PDF, Excel, or CSV quotes. The portal matches suppliers and items to Business Central, shows the source page or row, and compares complete quotes with Last Direct Cost and active purchase price lists. Price increases above 5% and unresolved terms need your review. |
 | **Reorder from an existing purchase order** | Search by order number, supplier name, or supplier number. Choose **Create from order** to save a review draft using the source order's supplier, currency, quantities, and prices. |
 
-In both workflows, you review and approve the draft. Business Central then creates a new open purchase order and records its number in the portal.
+In both workflows, a person reviews and approves the draft. Business Central then creates a new open purchase order and records its number in the portal. The model extracts evidence and looks up BC records. Approval and purchase order creation run in Business Central.
 
 ## Start the app
 
@@ -36,11 +36,19 @@ Open PowerShell at the repository root. Start the local Business Central 28 serv
 
 4. **Open the portal.** The [RFQ portal](http://127.0.0.1:8020/) should show **BC connected**. The [health endpoint](http://127.0.0.1:8020/api/health) reports the company ID and whether the worker found model settings.
 
-## Install the BC extension on a fresh instance
+## Install or upgrade the BC extension
 
-BC280 already has the extension installed in the local development environment. On a fresh instance, open this repository in VS Code with the AL Language extension. Run **AL: Download Symbols** from the Command Palette, then publish using **Local BC280** in [launch.json](.vscode/launch.json). That profile uses Windows authentication on developer port `7049`. The Python worker uses the Business Central API on port `7048`.
+The worker on this branch requires **Supplier RFQ Comparison Agent 1.1.0.0**. To install or upgrade, open the repository in VS Code with the AL Language extension. Run **AL: Download Symbols** and build the package. Publish and synchronize the schema using **Local BC280** in [launch.json](.vscode/launch.json) for development, or use the BC administrator's normal extension upgrade process. The profile uses Windows authentication on developer port `7049`. The Python worker uses the BC API on port `7048`. Keep the existing app ID during the upgrade so BC retains RFQ and order links.
 
-Keep the Business Central task scheduler enabled. In **Extension Management**, select **Supplier RFQ Comparison Agent**, choose **Configure**, and enable **Allow HttpClient Requests** for its webhook. If the server blocks the loopback request, have the BC administrator check whether `127.0.0.1` is allowed by `NavHttpClientAntiSSRFAllowedAddresses`. [Microsoft HttpClient documentation](https://learn.microsoft.com/en-us/dynamics365/business-central/dev-itpro/developer/methods-auto/httpclient/httpclient-post-method) · [Business Central server settings for loopback requests](https://learn.microsoft.com/en-us/dynamics365/release-plan/2026wave1/smb/dynamics365-business-central/get-more-secure-outgoing-http-calls-default)
+BC's webhook wakes the worker immediately. In **Extension Management**, select **Supplier RFQ Comparison Agent**, choose **Configure**, and enable **Allow HttpClient Requests** to use it. If the server blocks loopback, the BC administrator can check whether `127.0.0.1` is allowed by `NavHttpClientAntiSSRFAllowedAddresses`. The worker also polls the BC queue every 15 seconds. [Microsoft HttpClient documentation](https://learn.microsoft.com/en-us/dynamics365/business-central/dev-itpro/developer/methods-auto/httpclient/httpclient-post-method) · [Business Central server settings for loopback requests](https://learn.microsoft.com/en-us/dynamics365/release-plan/2026wave1/smb/dynamics365-business-central/get-more-secure-outgoing-http-calls-default)
+
+After installing, verify the company and the new API fields from the repository root. The command only reads Business Central.
+
+```powershell
+.\worker\.venv\Scripts\python.exe -m worker.verify_installation
+```
+
+Use **Tell Me** in Business Central to open **Supplier RFQ Agent Monitor** or **Supplier RFQ Audit Entries**. The monitor shows staging records and the audit page shows new submissions, clarifications, retries, overrides, approvals, and the linked order number. Audit entries start when this extension version is installed.
 
 ## Make an order from an existing purchase order
 
@@ -53,9 +61,11 @@ Keep the Business Central task scheduler enabled. In **Extension Management**, s
 1. Generate the three files if the local `sample_quotes` folder is empty. The command below uses the configured Business Central company.
 2. In **New RFQ**, enter a title and upload all three files from `sample_quotes`. Choose **Submit to Business Central**.
 3. Open the RFQ in the queue. The samples include a price increase of about 12% and a line described without its BC item number. If the RFQ needs intervention, review the comparison, confirm any unresolved item number in the reply, and select **Approve price increases above 5% for this RFQ** if you accept the sample increase.
-4. When the RFQ is ready for approval, check the vendor and proposed lines. **Approve & Create Purchase Order in BC** creates an actual purchase order in the selected company. Use a test company when practicing this step.
+4. When the RFQ is ready for approval, check the vendor and proposed lines. Search by item code or description in the line grid. Explain any edits in the approval note. **Approve & Create Purchase Order in BC** creates an actual purchase order in the selected company. Use a test company when practicing this step.
 
 If the saved comparison only needs a price override, select the checkbox and choose **Confirm price override**. The worker uses the saved quotes and checks them against current Business Central records, including when a previous reassessment failed with a model rate limit.
+
+Buyers can choose **Retry assessment** after a failure or after fixing company setup for a review that needs intervention. Transient model and BC failures are retried up to four attempts, with provider retry timing shown in the review where applicable. A worker restart recovers jobs whose 15-minute processing lease has expired. Repeating an approval for a completed review shows the linked order.
 
 Run this from the repository root to generate samples using current items, vendors, and costs. Keep the generated files in your local workspace.
 
@@ -63,12 +73,40 @@ Run this from the repository root to generate samples using current items, vendo
 .\worker\.venv\Scripts\python.exe -m worker.generate_sample_quotes
 ```
 
+## Pricing and purchase terms
+
+The matrix compares net unit costs in company currency per BC base unit. It uses exchange rates effective on the BC API session's work date and the item's BC unit conversions. It displays applicable active item purchase price list entries for the vendor or all vendors, including minimum quantities, alongside Last Direct Cost. The recommendation ranks complete quotes for the same quantities by landed cost. Quoted line discounts and freight contribute to that total.
+
+The proposal keeps the winning quote's currency, order quantities, units and line discounts. Set `BC_FREIGHT_GL_ACCOUNT` to a direct-posting purchase freight account when the winning quote includes freight. Give the buyer the discount, tax, or freight terms explicitly if the quote is ambiguous. VAT-inclusive quotes require a stated, applicable percentage. A missing currency or unit uses company currency or the BC base unit.
+
+## Buyer and approver access
+
+The worker listens on loopback. Without named portal accounts, it records the Windows username running the service and gives that local session both roles. For separate identities, generate one hashed account entry per user.
+
+```powershell
+.\worker\.venv\Scripts\python.exe -m worker.portal_access buyer1 buyer
+.\worker\.venv\Scripts\python.exe -m worker.portal_access approver1 approver
+```
+
+Combine the generated entries into one JSON object on a single `RFQ_PORTAL_ACCOUNTS` line in the ignored `worker/.env` file. Restart the worker. Buyers can submit and retry RFQs and start order copies. Approvers can confirm price overrides and approve orders. Both can review comparisons, clarify missing details, and view audit history. For access through a reverse proxy, serve the portal over HTTPS and route to the loopback address.
+
+In BC, assign **RFQ MONITOR** for native review and audit access, **RFQ APPROVE** for native approval, and **RFQ PORTAL SERVICE** to the worker's Windows account. These extension permissions supplement the user's existing Business Central purchasing permissions. BC audit records retain the actual BC user and the authenticated portal actor when one is available.
+
+## Run the checks
+
+```powershell
+.\worker\.venv\Scripts\python.exe -m pip install -r .\worker\requirements-test.txt
+.\worker\.venv\Scripts\python.exe -m unittest discover -s tests -v
+```
+
+The tests use synthetic PDF, Excel, and CSV quotes and a simulated Business Central API. GitHub Actions runs the tests and checks the portal script. Build the AL package locally with BC28 symbols to verify extension compilation.
+
 ## Troubleshooting
 
 | Symptom | What to check |
 | --- | --- |
 | The portal does not open | Check that the worker is running and listening on `127.0.0.1:8020`. If the terminal says the port is in use, look for a worker already running there. |
 | The portal says **BC unavailable** | Check the BC280 service and `BC_SERVER`. Confirm the extension is installed and the Windows account running Python has access to the company. |
-| An RFQ fails with a model configuration error | Check `LLM_API_KEY`, `LLM_BASE_URL`, and `LLM_MODEL`. Restart the worker and submit a new RFQ. |
-| An RFQ stays queued or reports a webhook error | Check the worker log, the Business Central task scheduler, and the extension's outbound HTTP setting. The deployed extension calls `http://127.0.0.1:8020/webhook/rfq-task`. |
+| An RFQ fails with a model configuration error | Check `LLM_API_KEY`, `LLM_BASE_URL`, and `LLM_MODEL`. Restart the worker and choose **Retry assessment** on the saved RFQ. |
+| An RFQ stays queued or reports a webhook error | Check the worker log and the next attempt time in the review. The BC webhook uses port 8020, and a worker on another configured port still polls the queue. |
 | The BC web client returns HTTP 500 | Check the local IIS-hosted BC web client separately. The RFQ portal connects through the BC API, so check its health endpoint directly. |

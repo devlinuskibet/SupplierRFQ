@@ -44,7 +44,10 @@
     .section { margin-top: 17px; scroll-margin-top: 14px; }
     .heading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 13px; }
     label { display: block; font-size: 14px; font-weight: 650; margin-bottom: 5px; }
-    input[type=text],input[type=search],textarea { display: block; width: 100%; padding: 10px 11px; border: 1px solid #bccbd0; border-radius: 8px; background: #fcfefe; color: var(--ink); }
+    input[type=text],input[type=search],input[type=number],textarea { display: block; width: 100%; padding: 10px 11px; border: 1px solid #bccbd0; border-radius: 8px; background: #fcfefe; color: var(--ink); }
+    .proposal-grid input { min-width: 85px; }
+    .proposal-grid input[list] { min-width: 130px; }
+    .source-text { white-space: pre-wrap; max-height: 14rem; overflow: auto; font-size: .85rem; }
     textarea { resize: vertical; }
     .dropzone { display: grid; justify-items: center; gap: 6px; padding: 20px 10px; margin: 12px 0; border: 1px dashed #85aaa8; border-radius: 10px; background: #f5faf9; text-align: center; }
     .dropzone.active { border-color: #075e59; background: #dcf7ef; }
@@ -81,7 +84,6 @@
     .review-form { margin-top: 18px; border-top: 1px solid var(--edge); padding-top: 15px; display: grid; gap: 9px; }
     .review-form > button { justify-self: start; }
     .check { display: flex; align-items: center; gap: 7px; }
-    .json { min-height: 172px; font: 14px/1.5 Consolas,monospace; }
     .matrix { margin-top: 16px; }
     .matrix td,.matrix th { min-width: 105px; }
     .num { font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -176,6 +178,7 @@
   };
   const money = new Intl.NumberFormat(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 4 });
   const percent = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2, signDisplay: 'exceptZero' });
+  let roles = new Set();
   let files = [];
   let selectedId;
   let renderedVersion;
@@ -368,13 +371,31 @@
         if (offer.variance != null) {
           price.append(node('span', percent.format(offer.variance) + '%', 'pill ' + (offer.priceAlert ? 'alert' : '')));
         }
-        price.append(node('span', 'Qty ' + offer.quantity, 'muted small'));
+        const quantity = offer.baseQuantity ?? offer.quantity;
+        price.append(node('span', 'Qty ' + quantity + ' ' + (item.baseUnitOfMeasure || ''), 'muted small'));
+        if (offer.quotedUnitCost != null) {
+          const quote = money.format(offer.quotedUnitCost) + ' ' + offer.currencyCode + ' / ' + offer.unitOfMeasure;
+          price.append(node('span', quote + (offer.discountPct ? ' · ' + offer.discountPct + '% discount' : ''), 'muted small'));
+        }
+        if (offer.agreement) {
+          price.append(node('span', 'BC agreement ' + money.format(offer.agreement.unitCost) +
+            ' · ' + offer.agreement.priceListCode +
+            (offer.agreement.minimumQuantity ? ' · min ' + offer.agreement.minimumQuantity + ' ' + offer.agreement.unitOfMeasure : ''), 'muted small'));
+        }
+        if (offer.evidence) {
+          const source = node('details');
+          source.append(node('summary', offer.evidence.label), node('pre', offer.evidence.text, 'source-text'));
+          price.append(source);
+        }
         return price;
       });
       const baseline = item.historicalCost > 0 ? money.format(item.historicalCost) : 'No history';
       cells(body.insertRow(), [description, node('span', baseline, 'num'), ...prices, winning?.vendorName]);
     }
-    cells(body.insertRow(), ['Complete quote total', '—', ...suppliers.map(supplier => {
+    if (suppliers.some(supplier => supplier.freightLocal)) {
+      cells(body.insertRow(), ['Freight', '—', ...suppliers.map(supplier => money.format(supplier.freightLocal || 0)), '—']);
+    }
+    cells(body.insertRow(), ['Complete quote total' + (matrix.asOfDate ? ' · landed' : ''), '—', ...suppliers.map(supplier => {
       if (supplier.totalCost == null) return '—';
       const recommended = supplier.key === matrix.winningSupplierKey;
       return node('strong', money.format(supplier.totalCost) + (recommended ? ' · Recommended' : ''), 'num');
@@ -395,6 +416,97 @@
     input.addEventListener('input', () => { editing = true; });
     form.append(label, input);
     return input;
+  }
+
+  function quoteGrid(form, proposal, editable) {
+    const [table, body] = makeTable(['BC item', 'Quantity', 'Unit', 'Unit cost excl. VAT', 'Discount %']);
+    const lines = (proposal.lines || []).map((line, index) => {
+      const inputs = {};
+      for (const [key, label, numeric, max] of [
+        ['itemNo', 'Find BC item', false, 20], ['quantity', 'Quantity', true, 1e12],
+        ['unitOfMeasure', 'Unit', false, 10], ['unitCost', 'Unit cost', true, 1e12],
+        ['discountPct', 'Discount', true, 100],
+      ]) {
+        const input = node('input');
+        input.type = numeric ? 'number' : 'text';
+        input.value = line[key] ?? (key === 'discountPct' ? 0 : '');
+        input.setAttribute('aria-label', label + ', line ' + (index + 1));
+        input.readOnly = !editable;
+        input.required = key !== 'unitOfMeasure';
+        if (numeric) {
+          input.step = 'any';
+          input.min = key === 'quantity' ? '0.00000001' : '0';
+          input.max = max;
+        } else input.maxLength = max;
+        input.addEventListener('input', () => { editing = true; });
+        inputs[key] = input;
+      }
+      const items = node('datalist');
+      items.id = 'quote-items-' + index;
+      inputs.itemNo.setAttribute('list', items.id);
+      inputs.itemNo.placeholder = 'Item code or name';
+      // A description search may be longer than the actual selected item code.
+      inputs.itemNo.maxLength = 100;
+      let timer;
+      let options = [];
+      inputs.itemNo.addEventListener('input', () => {
+        clearTimeout(timer);
+        const query = inputs.itemNo.value.trim();
+        const selected = options.find(item => item.no === query);
+        if (selected) {
+          if (selected.no !== line.itemNo) inputs.unitOfMeasure.value = selected.baseUnitOfMeasure || '';
+          return;
+        }
+        items.replaceChildren();
+        if (!query) return;
+        timer = setTimeout(async () => {
+          try {
+            const matches = await request(routes + '/items?q=' + encodeURIComponent(query));
+            if (inputs.itemNo.value.trim() !== query) return;
+            options = matches;
+            items.replaceChildren(...matches.map(item => {
+              const option = node('option', item.description);
+              option.value = item.no;
+              return option;
+            }));
+          } catch (error) {
+            notice(byId('review-message'), error.message, 'error');
+          }
+        }, 240);
+      });
+      const item = node('div');
+      item.append(inputs.itemNo, items);
+      cells(body.insertRow(), [item, inputs.quantity, inputs.unitOfMeasure, inputs.unitCost, inputs.discountPct]);
+      return inputs;
+    });
+    const scroll = node('div', null, 'matrix scroll proposal-grid');
+    scroll.append(table);
+    const freight = proposal.freightCost ? ' · Freight ' + money.format(proposal.freightCost) : '';
+    form.append(node('p', 'Supplier ' + proposal.vendorNo + ' · ' + (proposal.currencyCode || 'LCY') + freight), scroll);
+    return () => lines.map(inputs => Object.fromEntries(Object.entries(inputs).map(([key, input]) =>
+      [key, input.type === 'number' ? input.valueAsNumber : input.value.trim().toUpperCase()])));
+  }
+
+  function reviewAudit(taskId) {
+    const details = node('details');
+    details.append(node('summary', 'RFQ audit history'));
+    details.addEventListener('toggle', async () => {
+      if (!details.open || details.children.length > 1) return;
+      try {
+        const events = await request(routes + '/tasks/' + taskId + '/audit');
+        const [table, body] = makeTable(['Date and time', 'Event', 'Actor', 'Order', 'Details']);
+        for (const event of events) {
+          cells(body.insertRow(), [new Date(event.recordedAt).toLocaleString(), event.eventName,
+            event.portalActor || event.businessCentralUser, event.purchaseOrderNo || '—', event.details || '—']);
+        }
+        const scroll = node('div', null, 'matrix scroll');
+        scroll.append(table);
+        details.append(events.length ? scroll : node('p', 'No audit entries recorded for this RFQ.'));
+      } catch (error) {
+        notice(byId('review-message'), error.message, 'error');
+      }
+    });
+    return details;
   }
 
   function renderCopyReview(proposal) {
@@ -440,24 +552,58 @@
       content.append(list);
     }
     if (task.createdPoNo) content.append(node('p', 'Purchase order ' + task.createdPoNo, 'notice success'));
+    content.append(reviewAudit(task.id));
+    if (task.status === 'Queued' && task.assessmentAttempts > 0 && task.nextAssessmentAt) {
+      content.append(node('p', 'Next attempt after ' + new Date(task.nextAssessmentAt).toLocaleString()));
+    }
+    if ((task.status === 'Failed' || (task.status === 'InterventionRequired' && !task.priceOverrideOnly)) &&
+        !isCopy && roles.has('buyer')) {
+      const retry = node('button', 'Retry assessment', 'button secondary');
+      retry.onclick = async () => {
+        retry.disabled = true;
+        try {
+          await post(routes + '/tasks/' + task.id + '/retry', {reviewVersion: task.reviewVersion});
+          notice(byId('review-message'), 'The saved quotes are queued for reassessment.', 'success');
+          editing = false;
+          await refresh(false);
+        } catch (error) {
+          notice(byId('review-message'), error.message, 'error');
+        } finally {
+          retry.disabled = false;
+        }
+      };
+      content.append(retry);
+    }
     const canResumePriceReview = task.status === 'Failed' && task.priceOverrideOnly;
     if (!['PendingReview','InterventionRequired'].includes(task.status) && !canResumePriceReview) return;
 
     const form = node('form', null, 'review-form');
     const isApproval = task.status === 'PendingReview';
+    const canSubmit = isApproval || task.priceOverrideOnly ? roles.has('approver') : roles.has('buyer') || roles.has('approver');
     let field;
     let checkbox;
+    let getLines;
     if (isApproval && !isCopy) {
-      field = reviewField(form, 'Proposed purchase order JSON', 'proposal', JSON.stringify(proposal, null, 2));
-      field.className = 'json';
-    } else if (!isApproval) {
+      getLines = quoteGrid(form, proposal, canSubmit);
+      if (canSubmit) {
+        field = reviewField(form, 'Approval note', 'approval-note', '');
+        field.placeholder = 'Explain any line edits or price override.';
+        field.maxLength = 1024;
+        const label = node('label', null, 'check');
+        checkbox = node('input');
+        checkbox.type = 'checkbox';
+        checkbox.onchange = () => { editing = true; };
+        label.append(checkbox, node('span', 'Confirm price increases over 5% on this order'));
+        form.append(label);
+      }
+    } else if (!isApproval && canSubmit) {
       const currentNote = task.humanOverrideNote || '';
       const labelText = task.priceOverrideOnly ? 'Price override note' : 'Clarification or override note';
       field = reviewField(form, labelText, 'override-note', currentNote.replace(priceOverride, ''));
       field.required = true;
       field.maxLength = 1024;
       field.placeholder = 'Enter a BC item number, confirm a quantity, or explain an approved increase.';
-      if (task.hasPriceAlert) {
+      if (task.hasPriceAlert && roles.has('approver')) {
         const label = node('label', null, 'check');
         checkbox = node('input');
         checkbox.type = 'checkbox';
@@ -467,6 +613,10 @@
         label.append(checkbox, node('span', 'Approve price increases above 5% for this RFQ'));
         form.append(label);
       }
+    }
+    if (!canSubmit) {
+      if (isApproval && !isCopy) content.append(form);
+      return;
     }
     const interventionLabel = task.priceOverrideOnly ? 'Confirm price override' : 'Submit intervention reply';
     const submitLabel = isApproval ? 'Approve & Create Purchase Order in BC' : interventionLabel;
@@ -486,8 +636,9 @@
         const body = {reviewVersion: task.reviewVersion};
         if (isApproval) {
           if (!isCopy) {
-            JSON.parse(field.value);
-            body.proposedPoJson = field.value;
+            body.lines = getLines();
+            body.changeNote = field.value;
+            body.approvePriceIncreases = checkbox.checked;
           }
           submit.textContent = 'Creating purchase order…';
           form.setAttribute('aria-busy', 'true');
@@ -560,7 +711,7 @@
       copy.setAttribute('aria-label', `Create from order ${order.no}`);
       copy.onclick = () => createCopyReview(order, copy);
       cells(body.insertRow(), [order.no, order.buyFromVendorName || order.buyFromVendorNo,
-        order.orderDate, statusPill(order.status), node('span', amount, 'num'), copy]);
+        order.orderDate, statusPill(order.status), node('span', amount, 'num'), roles.has('buyer') ? copy : '—']);
     }
     destination.replaceChildren(table);
   }
@@ -643,7 +794,12 @@
   }
 
   byId('refresh').onclick = () => refresh();
-  refresh();
+  request(routes + '/session').then(session => {
+    roles = new Set(session.roles);
+    byId('upload').hidden = !roles.has('buyer');
+    document.querySelector('a[href="#upload"]').hidden = !roles.has('buyer');
+    refresh();
+  }).catch(error => notice(byId('connection-note'), error.message, 'error'));
   setInterval(() => {
     if (!document.hidden && !byId('review-content').querySelector('form[aria-busy="true"]')) {
       // Keep the default listing current without running every field filter

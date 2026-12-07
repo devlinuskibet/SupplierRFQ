@@ -70,7 +70,9 @@ class FakeBC:
                     "variantCode": "", "startingDate": "2026-01-01", "endingDate": "2026-12-31",
                     "unitOfMeasureCode": "BOX", "minimumQuantity": 2, "currencyCode": "USD",
                     "lineDiscountPct": 5, "amountType": "Any", "unitCost": 40, "allowLineDiscount": False}
-            return [line, {**line, "unitCost": 3, "minimumQuantity": 3},
+            all_vendors = {**line, "sourceType": "All_x0020_Vendors", "sourceNo": "", "priceListCode": "ALL-BASE",
+                           "unitOfMeasureCode": "EA", "currencyCode": "", "unitCost": 9, "minimumQuantity": 10}
+            return [line, all_vendors, {**line, "unitCost": 3, "minimumQuantity": 3},
                     {**line, "unitCost": 3, "endingDate": "2026-06-30"}]
         if entity == "rfqPurchaseOrders":
             return [{"id": self.order_id, "no": "100", "buyFromVendorNo": "V1", "orderDate": "2026-12-01"}]
@@ -183,6 +185,7 @@ class WorkflowTests(unittest.TestCase):
         offers = matrix["rows"][0]["offers"]
         self.assertEqual(offers["0"]["unitCost"], 7.2)
         self.assertEqual(offers["0"]["agreement"]["unitCost"], 6.08)
+        self.assertEqual(offers["1"]["agreement"]["priceListCode"], "ALL-BASE")
         self.assertEqual([offer["evidence"]["label"] for offer in offers.values()],
                          ["page 1", "Supplier Price List, row 2", "CSV, row 2"])
         self.assertEqual(json.loads(task["proposedPoJson"])["vendorNo"], "V2")

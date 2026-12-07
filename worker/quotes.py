@@ -242,7 +242,7 @@ def active_agreement(bc, item, vendor_no, base_quantity, as_of, lcy, cache):
     base_uom = item.get("baseUnitOfMeasure") or ""
     prices, discounts = [], []
     for line in cache[key]:
-        source = "".join(c for c in line["sourceType"].lower() if c.isalpha())
+        source = line["sourceType"].lower().replace("_x0020_", "").replace("_", "").replace(" ", "")
         specific_vendor = source == "vendor" and line["sourceNo"] == vendor_no
         if not (specific_vendor or source == "allvendors") or line["variantCode"]:
             continue

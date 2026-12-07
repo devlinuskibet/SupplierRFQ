@@ -280,3 +280,209 @@ def process_task(task_id):
         # work and never fall back to an unconditional update.
         if exc.status not in {409, 412}:
             LOG.error("RFQ %s result write failed: %s", task_id, exc)
+
+
+@app.get("/", include_in_schema=False)
+def portal():
+    return FileResponse(INDEX)
+
+
+@app.get("/api/health")
+def health():
+    bc = BusinessCentral()
+    bc.list("rfqTasks", **{"$top": 1, "$select": "id"})
+    return {"businessCentral": "connected", "companyId": bc.company_id(), "modelConfigured": model_configured()}
+
+
+@app.post("/api/portal/upload-rfq", status_code=201)
+def upload_rfq(rfq_title: str = Form(...), files: list[UploadFile] = File(...)):
+    title = rfq_title.strip()
+    if not title or len(title) > 150:
+        raise HTTPException(400, "Enter an RFQ title of 1 to 150 characters.")
+    if not 2 <= len(files) <= 3:
+        raise HTTPException(400, "Choose two or three supplier quote files.")
+    documents = []
+    for file in files:
+        data = file.file.read(MAX_DOCUMENT_BYTES + 1)
+        if len(data) > MAX_DOCUMENT_BYTES:
+            raise HTTPException(413, f"{file.filename} exceeds 8 MB.")
+        try:
+            documents.append(extract_quote(file.filename or "quote", data))
+        except ValueError as exc:
+            raise HTTPException(422, f"{file.filename}: {exc}") from exc
+        except Exception as exc:
+            raise HTTPException(422, f"{file.filename}: could not read the document.") from exc
+    evidence = encode(documents)
+    if len(evidence) > MAX_EXTRACT_CHARS:
+        raise HTTPException(413, "The combined extracted documents exceed the RFQ size limit.")
+    bc = BusinessCentral()
+    task = bc.request("POST", bc.url("rfqTasks"), json={
+        "rfqTitle": title, "status": "Queued", "parsedQuotesJson": evidence,
+    })
+    return {"id": task["id"], "status": task["status"]}
+
+
+@app.post("/webhook/rfq-task", status_code=202)
+def webhook(event: Webhook, background: BackgroundTasks):
+    # Respond before analysis. The AL scheduler gets its receipt without
+    # holding an HTTP or SQL transaction open through model inference.
+    background.add_task(process_task, event.taskSystemId)
+    return {"accepted": True}
+
+
+@app.get("/api/portal/tasks")
+def tasks():
+    return BusinessCentral().list("rfqTasks", **{"$orderby": "entryNo desc", "$select": TASK_FIELDS})
+
+
+@app.get("/api/portal/items")
+def items():
+    return BusinessCentral().list("rfqItems", **{"$orderby": "no"})
+
+
+@app.get("/api/portal/vendors")
+def vendors():
+    return BusinessCentral().list("rfqVendors", **{"$orderby": "no"})
+
+
+@app.get("/api/portal/purchase-orders")
+def purchase_orders(q: Annotated[str, Query(max_length=BC_CATALOG_TEXT_LENGTH)] = ""):
+    bc = BusinessCentral()
+    order_limit = 50
+    options = {"$top": order_limit, "$orderby": "orderDate desc,no desc"}
+    query = q.strip()
+    if not query:
+        return bc.list("rfqPurchaseOrders", **options)
+
+    # BC filters each field separately. Merge by SystemId because an order
+    # can match multiple fields, and let BC filter the company before $top.
+    name = query.lower()
+    if len(name.encode("utf-16-le", errors="surrogatepass")) > 2 * BC_CATALOG_TEXT_LENGTH:
+        raise HTTPException(422, "Shorten the purchase order search.")
+    filters = [f"contains(tolower(buyFromVendorName),{odata_text(name)})"]
+    number = catalog_number(query)
+    if number is not None:
+        number_literal = odata_text(number)
+        filters.extend([f"contains(no,{number_literal})", f"contains(buyFromVendorNo,{number_literal})"])
+
+    matches = {}
+    for expression in filters:
+        rows = bc.list(
+            "rfqPurchaseOrders", **options,
+            **{"$filter": expression, "$schemaversion": "2.1"},
+        )
+        matches.update((order["id"], order) for order in rows)
+    return sorted(matches.values(), key=lambda order: (order["orderDate"], order["no"]), reverse=True)[:order_limit]
+
+
+@app.post("/api/portal/purchase-orders/{order_id}/copy-review", status_code=201)
+def create_order_copy_review(order_id: UUID):
+    bc = BusinessCentral()
+    draft_id = uuid4()
+    try:
+        bc.action(
+            order_id, "createCopyReview", entity="rfqPurchaseOrders",
+            read_timeout=90, draftId=str(draft_id),
+        )
+    except BCError as exc:
+        if exc.status not in {408, 502, 503, 504}:
+            raise
+        # The BC action could have saved the review before losing its response.
+        # Check its preassigned SystemId to avoid starting a second draft.
+        try:
+            return bc.task(draft_id)
+        except BCError:
+            raise exc
+    return bc.task(draft_id)
+
+
+def check_review(task, version, status):
+    if task["reviewVersion"] != version or task["status"] != status:
+        raise HTTPException(409, "This RFQ changed. Refresh and review the current version.")
+    # AL checks again under lock. This initial read gives the browser a useful
+    # 409 without making the action's read-modify-write depend on Python timing.
+
+
+@app.post("/api/portal/tasks/{task_id}/approve")
+def approve(task_id: UUID, review: Approval):
+    proposal_text = ""
+    if review.proposedPoJson is not None:
+        try:
+            proposal = json.loads(review.proposedPoJson)
+            if not isinstance(proposal, dict) or not isinstance(proposal.get("vendorNo"), str):
+                raise ValueError("The proposal requires a vendorNo.")
+            if not isinstance(proposal.get("lines"), list) or not proposal["lines"]:
+                raise ValueError("The proposal requires at least one item line.")
+            proposal_text = encode(proposal)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    # Independent purchase orders still share BC tables and numbering. Avoid
+    # making approvals from different portal tabs compete for those locks.
+    # BC's own staging lock still protects approvals from other clients.
+    with purchase_order_approval_lock:
+        return approve_purchase_order(task_id, review.reviewVersion, proposal_text)
+
+
+def approve_purchase_order(task_id: UUID, review_version: str, proposal_text: str):
+    bc = BusinessCentral()
+    task = bc.task(task_id)
+    if task["status"] == "Executed" and task["createdPoNo"]:
+        return {**task, "alreadyCreated": True}
+    check_review(task, review_version, "PendingReview")
+    # Order copies are approved against their stored BC snapshot. Only a
+    # quote-based order sends editable proposal text back from the portal.
+    if not proposal_text and task.get("sourceOrderId") in (None, "", str(UUID(int=0))):
+        raise HTTPException(422, "The RFQ requires a purchase order proposal.")
+    approval_error = None
+    try:
+        # BC validates the header and all lines in one transaction. Give those
+        # SQL operations more time than an ordinary API read.
+        bc.action(
+            task_id, "approveAndCreatePO", read_timeout=PO_APPROVAL_READ_TIMEOUT,
+            expectedVersion=review_version, proposedPoJson=proposal_text,
+        )
+    except BCError as exc:
+        if exc.status not in {408, 409, 412, 502, 503, 504}:
+            raise
+        approval_error = exc
+        LOG.warning("RFQ %s approval not confirmed by the action (BC status %s)", task_id, exc.status)
+
+    # BC may already have committed, or another session may have approved
+    # the review. Read the result before reporting the conflict to the user.
+    try:
+        task = bc.task(task_id)
+    except BCError as exc:
+        LOG.warning("RFQ %s could not verify the approval result (BC status %s)", task_id, exc.status)
+    else:
+        if task["status"] == "Executed" and task["createdPoNo"]:
+            return {**task, "alreadyCreated": True} if approval_error else task
+    if approval_error and approval_error.status in {409, 412}:
+        raise approval_error
+    raise HTTPException(
+        504, "Business Central did not confirm purchase order creation. Refresh the RFQ before trying again.",
+    )
+
+
+@app.post("/api/portal/tasks/{task_id}/intervene")
+def intervene(task_id: UUID, review: Intervention):
+    note = review.note.strip()
+    if not note or note.startswith(PRICE_OVERRIDE):
+        raise HTTPException(422, "Enter a note explaining the clarification or override.")
+    saved_note = f"{PRICE_OVERRIDE}\n{note}" if review.approvePriceIncreases else note
+    if len(saved_note) > 1024:
+        raise HTTPException(422, "Shorten your intervention note to fit the BC field.")
+    bc = BusinessCentral()
+    task = bc.task(task_id)
+    only_price_override = task["priceOverrideOnly"]
+    recoverable_failure = task["status"] == "Failed" and only_price_override
+    check_review(task, review.reviewVersion, "Failed" if recoverable_failure else "InterventionRequired")
+    if only_price_override and not review.approvePriceIncreases:
+        raise HTTPException(422, "Confirm the price increase before resuming this review.")
+    bc.action(task_id, "submitInterventionReply", expectedVersion=review.reviewVersion, humanOverrideNote=saved_note)
+    return bc.task(task_id)
+
+
+if __name__ == "__main__":
+    uvicorn.run(app, host="127.0.0.1", port=PORT)
+

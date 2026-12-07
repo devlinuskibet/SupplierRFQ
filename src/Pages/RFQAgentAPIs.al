@@ -157,3 +157,113 @@ page 50300 "RFQ Agent Task API"
         ActionContext.SetResultCode(WebServiceActionResultCode::Updated);
     end;
 }
+
+page 50301 "RFQ Item Cost API"
+{
+    PageType = API;
+    APIPublisher = 'customSolutions';
+    APIGroup = 'procurement';
+    APIVersion = 'v1.0';
+    EntityName = 'rfqItem';
+    EntitySetName = 'rfqItems';
+    SourceTable = Item;
+    ODataKeyFields = SystemId;
+    Editable = false;
+    layout
+    {
+        area(content)
+        {
+            repeater(Records)
+            {
+                field(id; Rec.SystemId) {  }
+                field(no; Rec."No.") {  }
+                field(description; Rec.Description) {  }
+                field(lastDirectCost; Rec."Last Direct Cost") {  }
+                field(unitCost; Rec."Unit Cost") {  }
+                field(vendorNo; Rec."Vendor No.") {  }
+                field(inventory; Rec.Inventory) {  }
+                field(blocked; Rec.Blocked) {  }
+                field(baseUnitOfMeasure; Rec."Base Unit of Measure") {  }
+            }
+        }
+    }
+
+}
+
+page 50302 "RFQ Vendor API"
+{
+    PageType = API;
+    APIPublisher = 'customSolutions';
+    APIGroup = 'procurement';
+    APIVersion = 'v1.0';
+    EntityName = 'rfqVendor';
+    EntitySetName = 'rfqVendors';
+    SourceTable = Vendor;
+    ODataKeyFields = SystemId;
+    Editable = false;
+    layout
+    {
+        area(content)
+        {
+            repeater(Records)
+            {
+                field(id; Rec.SystemId) {  }
+                field(no; Rec."No.") {  }
+                field(name; Rec.Name) {  }
+                field(paymentTermsCode; Rec."Payment Terms Code") {  }
+                field(currencyCode; Rec."Currency Code") {  }
+                field(blocked; Rec.Blocked) {  }
+            }
+        }
+    }
+
+}
+
+page 50303 "RFQ Purchase Order API"
+{
+    PageType = API;
+    APIPublisher = 'customSolutions';
+    APIGroup = 'procurement';
+    APIVersion = 'v1.0';
+    EntityName = 'rfqPurchaseOrder';
+    EntitySetName = 'rfqPurchaseOrders';
+    SourceTable = "Purchase Header";
+    ODataKeyFields = SystemId;
+    SourceTableView = where("Document Type" = const(Order));
+    Editable = false;
+    layout
+    {
+        area(content)
+        {
+            repeater(Records)
+            {
+                field(id; Rec.SystemId) {  }
+                field(no; Rec."No.") {  }
+                field(buyFromVendorNo; Rec."Buy-from Vendor No.") {  }
+                field(buyFromVendorName; Rec."Buy-from Vendor Name") {  }
+                field(orderDate; Rec."Order Date") {  }
+                field(status; Rec.Status) {  }
+                field(amountIncludingVat; Rec."Amount Including VAT") {  }
+                field(currencyCode; Rec."Currency Code") {  }
+                field(vendorQuoteNo; Rec."Vendor Quote No.") {  }
+            }
+        }
+    }
+
+    [ServiceEnabled]
+    procedure CreateCopyReview(var ActionContext: WebServiceActionContext; draftId: Guid)
+    var
+        Draft: Record "RFQ Agent Staging";
+        OrderCopy: Codeunit "RFQ Purchase Order Copy";
+    begin
+        OrderCopy.CreateReview(Rec, Draft, draftId);
+        // The action starts on the source order but creates an RFQ review
+        // record, which the client addresses by its new staging SystemId.
+        ActionContext.SetObjectType(ObjectType::Page);
+        ActionContext.SetObjectId(Page::"RFQ Agent Task API");
+        ActionContext.AddEntityKey(Draft.FieldNo(SystemId), Draft.SystemId);
+        ActionContext.SetResultCode(WebServiceActionResultCode::Created);
+    end;
+
+}
+

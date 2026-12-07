@@ -1,0 +1,657 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Supplier RFQ Comparison</title>
+  <!-- Use the CDN's stylesheet build so scripts and authenticated BC calls
+       remain under the local worker's origin. Local CSS covers offline use. -->
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/tailwindcss@2.2.19/dist/tailwind.min.css">
+  <style>
+    :root { color-scheme: light; --ink: #142534; --muted: #546676; --edge: #dce5e9; --brand: #075e59; --surface: #fff; --canvas: #f1f5f6; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--canvas); color: var(--ink); font: 16px/1.55 "Instrument Sans","Segoe UI",sans-serif; }
+    h1,h2,h3,p { margin: 0; }
+    a { color: inherit; text-decoration: none; }
+    button,input,textarea { font: inherit; }
+    button:focus-visible,a:focus-visible,input:focus-visible,textarea:focus-visible { outline: 3px solid #349990; outline-offset: 3px; }
+    button { cursor: pointer; }
+    button:disabled { cursor: default; opacity: .55; }
+    [hidden] { display: none !important; }
+    .shell { min-height: 100vh; display: grid; grid-template-columns: 230px minmax(0, 1fr); }
+    .rail { background: #102832; color: #e6f2f0; padding: 26px 18px; }
+    .brand { display: flex; align-items: center; gap: 12px; font-weight: 720; padding: 4px 6px 26px; font-size: 18px; }
+    .mark { display: grid; place-items: center; background: #b8eedb; color: #11463f; width: 38px; height: 38px; border-radius: 10px; font-size: 20px; }
+    .rail nav { display: grid; gap: 5px; }
+    .rail nav a { border-radius: 8px; padding: 10px 12px; color: #cadadd; font-size: 15px; }
+    .rail nav a:hover,.rail nav a:focus-visible { background: #20414f; color: white; }
+    .workspace { min-width: 0; }
+    .top { min-height: 68px; display: flex; justify-content: space-between; gap: 14px; align-items: center; padding: 12px clamp(18px,4vw,52px); background: var(--surface); border-bottom: 1px solid var(--edge); }
+    .top strong { font-size: 14px; }
+    main { max-width: 1580px; margin: 0 auto; padding: 32px clamp(18px,4vw,52px) 52px; }
+    h1 { font-size: clamp(30px,4vw,43px); letter-spacing: -.045em; font-weight: 755; line-height: 1.17; }
+    h2 { font-size: 22px; letter-spacing: -.025em; font-weight: 720; }
+    h3 { font-size: 16px; font-weight: 710; }
+    .lead,.muted { color: var(--muted); }
+    .lead { margin-top: 8px; }
+    .overview { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 14px; margin: 24px 0; }
+    .metric,.card { background: var(--surface); border: 1px solid var(--edge); border-radius: 13px; }
+    .metric { padding: 14px 18px; }
+    .metric b { display: block; font-size: 30px; line-height: 1.3; font-variant-numeric: tabular-nums; }
+    .muted,.metric span { color: var(--muted); font-size: 14px; }
+    .intake { display: grid; grid-template-columns: minmax(260px, 1fr) minmax(320px, 1.35fr); gap: 16px; }
+    .card { padding: 20px; min-width: 0; }
+    .section { margin-top: 17px; scroll-margin-top: 14px; }
+    .heading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 13px; }
+    label { display: block; font-size: 14px; font-weight: 650; margin-bottom: 5px; }
+    input[type=text],input[type=search],textarea { display: block; width: 100%; padding: 10px 11px; border: 1px solid #bccbd0; border-radius: 8px; background: #fcfefe; color: var(--ink); }
+    textarea { resize: vertical; }
+    .dropzone { display: grid; justify-items: center; gap: 6px; padding: 20px 10px; margin: 12px 0; border: 1px dashed #85aaa8; border-radius: 10px; background: #f5faf9; text-align: center; }
+    .dropzone.active { border-color: #075e59; background: #dcf7ef; }
+    .button { border: 1px solid transparent; padding: 8px 13px; border-radius: 8px; font-weight: 680; font-size: 14px; background: var(--brand); color: white; text-align: center; }
+    .button:hover:not(:disabled) { background: #064c48; }
+    .button.secondary { background: white; color: #204853; border-color: var(--edge); }
+    .button.secondary:hover:not(:disabled) { background: #eff7f6; }
+    .button.upload { width: 100%; }
+    .pill { display: inline-block; border-radius: 999px; padding: 3px 9px; font-size: 13px; font-weight: 680; background: #edf2f5; color: #344d60; white-space: nowrap; }
+    .pill.ok { background: #ddf5e9; color: #145641; }
+    .pill.warn { background: #fff0d9; color: #793e17; }
+    .pill.alert { background: #ffe3df; color: #8b302a; }
+    .pill.run { background: #e2edfb; color: #214c7c; }
+    .files { display: grid; gap: 6px; margin: 0 0 12px; padding: 0; list-style: none; }
+    .files li { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 14px; overflow-wrap: anywhere; }
+    .files button { background: white; border: 1px solid var(--edge); border-radius: 6px; min-width: 28px; color: var(--ink); }
+    .scroll { overflow: auto; }
+    .task-list { max-height: 308px; }
+    .orders-list { max-height: 390px; }
+    .orders-list th { position: sticky; top: 0; }
+    .order-search { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; margin-bottom: 10px; }
+    .order-search-field { flex: 0 1 360px; }
+    .order-status { margin-bottom: 8px; }
+    table { border-spacing: 0; border-collapse: collapse; width: 100%; text-align: left; font-size: 14px; }
+    th,td { padding: 10px 11px; border-bottom: 1px solid var(--edge); vertical-align: middle; }
+    th { background: #f2f6f7; color: #3d5563; font-weight: 690; }
+    .task-link { border: 0; background: transparent; color: #075e59; text-align: left; font-weight: 680; padding: 0; overflow-wrap: anywhere; }
+    .current td { background: #ebf7f4; }
+    .empty { border: 1px dashed var(--edge); padding: 18px; border-radius: 8px; color: var(--muted); }
+    .notice { background: #fff0d9; color: #713810; border-radius: 8px; padding: 10px 12px; margin: 11px 0; overflow-wrap: anywhere; }
+    .notice.error { background: #ffe8e4; color: #812f28; }
+    .notice.success { background: #def5e9; color: #164d3d; }
+    .review-meta { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 10px; }
+    .review-form { margin-top: 18px; border-top: 1px solid var(--edge); padding-top: 15px; display: grid; gap: 9px; }
+    .review-form > button { justify-self: start; }
+    .check { display: flex; align-items: center; gap: 7px; }
+    .json { min-height: 172px; font: 14px/1.5 Consolas,monospace; }
+    .matrix { margin-top: 16px; }
+    .matrix td,.matrix th { min-width: 105px; }
+    .num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .offer { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
+    .small { font-size: 13px; }
+    @media (max-width: 1050px) { .shell { grid-template-columns: 175px minmax(0,1fr); } .intake { grid-template-columns: 1fr; } }
+    @media (max-width: 720px) { .shell { grid-template-columns: minmax(0,1fr); } .rail { padding: 10px 15px; } .brand { padding: 2px 4px 6px; } .rail nav { display: flex; flex-wrap: wrap; } .rail nav a { padding: 6px 9px; } .overview { gap: 7px; } .metric { padding: 10px; } .top { min-height: 48px; } .card { padding: 14px; } }
+  </style>
+</head>
+<body>
+<div class="shell">
+  <aside class="rail">
+    <div class="brand"><span class="mark" aria-hidden="true">▤</span> Procurement</div>
+    <nav aria-label="Workspace">
+      <a href="#orders">Purchase orders</a>
+      <a href="#upload">New RFQ</a>
+      <a href="#queue">Review queue</a>
+      <a href="#review">Order review</a>
+    </nav>
+  </aside>
+  <div class="workspace">
+    <header class="top">
+      <strong>Business Central · BC280</strong>
+      <span id="connection" class="pill" role="status">Connecting</span>
+    </header>
+    <main>
+      <h1>Supplier RFQ comparison</h1>
+      <p class="lead">Find existing purchase orders and compare supplier quotes with Business Central costs.</p>
+      <div id="connection-note" class="notice" hidden></div>
+      <section id="orders" class="section card" aria-labelledby="orders-title">
+        <div class="heading"><h2 id="orders-title">Business Central purchase orders</h2></div>
+        <form id="order-search" class="order-search" role="search" aria-label="Purchase orders">
+          <div class="order-search-field">
+            <label for="order-query">Search by order number or supplier</label>
+            <input id="order-query" type="search" maxlength="100" placeholder="e.g. 106025 or Progressive">
+          </div>
+          <button class="button" type="submit">Search</button>
+          <button class="button secondary" id="clear-order-search" type="button" hidden>Clear</button>
+        </form>
+        <div id="order-action-message" class="notice" role="status" hidden></div>
+        <p id="order-status" class="order-status muted" role="status">Loading purchase orders…</p>
+        <div id="purchase-orders" class="scroll orders-list"></div>
+      </section>
+      <div class="overview" aria-label="RFQ status summary">
+        <div class="metric"><span>Assessing</span><b id="count-active">—</b></div>
+        <div class="metric"><span>Needs review</span><b id="count-review">—</b></div>
+        <div class="metric"><span>Orders created</span><b id="count-executed">—</b></div>
+      </div>
+      <div class="intake">
+        <section class="card" id="upload" aria-labelledby="upload-title">
+          <div class="heading"><h2 id="upload-title">New RFQ</h2></div>
+          <form id="upload-form">
+            <label for="title">RFQ title</label>
+            <input type="text" name="rfq_title" id="title" maxlength="150" placeholder="e.g. December warehouse restock" required>
+            <div class="dropzone" id="dropzone">
+              <strong>Drop supplier quotes here</strong>
+              <span class="muted">2–3 PDF, XLSX or CSV files · up to 8 MB each</span>
+              <button class="button secondary" id="choose-files" type="button">Browse files</button>
+              <input id="file-input" type="file" accept=".pdf,.xlsx,.csv" multiple hidden>
+            </div>
+            <ul class="files" id="files" aria-label="Selected files"></ul>
+            <button class="button upload" id="submit-rfq" type="submit">Submit to Business Central</button>
+            <div id="upload-message" class="notice" role="status" hidden></div>
+          </form>
+        </section>
+        <section class="card" id="queue" aria-labelledby="queue-title">
+          <div class="heading">
+            <h2 id="queue-title">Review queue</h2>
+            <button class="button secondary" id="refresh" type="button">Refresh</button>
+          </div>
+          <div class="scroll task-list" id="tasks"></div>
+        </section>
+      </div>
+      <section id="review" class="section card" aria-labelledby="review-title">
+        <div class="heading"><h2 id="review-title">Order review</h2></div>
+        <div id="review-message" class="notice" role="status" hidden></div>
+        <div id="review-content"><p class="empty">Select an RFQ to see its comparison and review options.</p></div>
+      </section>
+    </main>
+  </div>
+</div>
+<script>
+  'use strict';
+
+  const byId = id => document.getElementById(id);
+  const routes = '/api/portal';
+  const priceOverride = '[Price increases approved]\n';
+  const states = {
+    Queued: ['Queued', 'run'], Processing: ['Assessing', 'run'],
+    InterventionRequired: ['Needs intervention', 'warn'], PendingReview: ['Ready for approval', 'ok'],
+    Executed: ['Order created', 'ok'], Rejected: ['Rejected', ''], Failed: ['Failed', 'alert'],
+  };
+  const money = new Intl.NumberFormat(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+  const percent = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2, signDisplay: 'exceptZero' });
+  let files = [];
+  let selectedId;
+  let renderedVersion;
+  let editing = false;
+  let latestTasks = [];
+  let refreshing = false;
+  let lastOrdersRefresh = 0;
+  let orderSearch = '';
+  let ordersRequest;
+  let draftingOrder = false;
+
+  // Supplier text, model output and BC descriptions are untrusted strings.
+  // Construct DOM nodes and set textContent so extracted documents cannot
+  // create JavaScript in the origin that submits Windows-authenticated writes.
+  function node(tag, text, className) {
+    const element = document.createElement(tag);
+    if (text != null) element.textContent = text;
+    if (className) element.className = className;
+    return element;
+  }
+
+  function notice(element, text, style = '') {
+    element.textContent = text || '';
+    element.className = 'notice ' + style;
+    element.hidden = !text;
+  }
+
+  async function request(url, options) {
+    const response = await fetch(url, { cache: 'no-store', ...options });
+    const data = await response.json();
+    if (!response.ok) {
+      const details = Array.isArray(data.detail) ? data.detail.map(issue => issue.msg).join(' ') : data.detail;
+      throw new Error(details || 'The request could not be completed.');
+    }
+    return data;
+  }
+
+  const post = (url, body) => request(url, {
+    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body),
+  });
+
+  function statusPill(status) {
+    const [label, style] = states[status] || [status || 'Unknown', ''];
+    return node('span', label, 'pill ' + style);
+  }
+
+  function makeTable(headings) {
+    const table = node('table');
+    const head = table.createTHead().insertRow();
+    for (const heading of headings) {
+      const cell = node('th', heading);
+      cell.scope = 'col';
+      head.append(cell);
+    }
+    return [table, table.createTBody()];
+  }
+
+  function cells(row, values) {
+    for (const value of values) {
+      const cell = row.insertCell();
+      if (value instanceof Node) cell.append(value);
+      else cell.textContent = value ?? '—';
+    }
+  }
+
+  function showFiles() {
+    const list = byId('files');
+    list.replaceChildren();
+    files.forEach((file, index) => {
+      const remove = node('button', '×');
+      remove.type = 'button';
+      remove.setAttribute('aria-label', 'Remove ' + file.name);
+      remove.onclick = () => { files.splice(index, 1); showFiles(); };
+      const item = node('li');
+      item.append(node('span', file.name), remove);
+      list.append(item);
+    });
+  }
+
+  function addFiles(newFiles) {
+    const next = [...files];
+    for (const file of newFiles) {
+      if (!/\.(pdf|xlsx|csv)$/i.test(file.name) || file.size > 8 * 1024 * 1024) {
+        notice(byId('upload-message'), file.name + ' must be a PDF, XLSX or CSV file under 8 MB.', 'error');
+        return;
+      }
+      if (!next.some(other => other.name === file.name && other.size === file.size && other.lastModified === file.lastModified)) next.push(file);
+    }
+    if (next.length > 3) {
+      notice(byId('upload-message'), 'Choose up to three quotes for this RFQ.', 'error');
+      return;
+    }
+    files = next;
+    showFiles();
+    notice(byId('upload-message'), '');
+  }
+
+  const dropzone = byId('dropzone');
+  byId('choose-files').onclick = () => byId('file-input').click();
+  byId('file-input').onchange = event => { addFiles(event.target.files); event.target.value = ''; };
+  for (const type of ['dragenter', 'dragover', 'dragleave', 'drop']) {
+    dropzone.addEventListener(type, event => {
+      event.preventDefault();
+      dropzone.classList.toggle('active', type === 'dragenter' || type === 'dragover');
+      if (type === 'drop') addFiles(event.dataTransfer.files);
+    });
+  }
+
+  byId('upload-form').onsubmit = async event => {
+    event.preventDefault();
+    const message = byId('upload-message');
+    if (files.length < 2) {
+      notice(message, 'Choose at least two supplier quotes.', 'error');
+      return;
+    }
+    const submit = byId('submit-rfq');
+    submit.disabled = true;
+    try {
+      const body = new FormData();
+      body.append('rfq_title', byId('title').value.trim());
+      files.forEach(file => body.append('files', file));
+      const task = await request(routes + '/upload-rfq', {method: 'POST', body});
+      selectTask(task.id);
+      event.target.reset();
+      files = [];
+      showFiles();
+      notice(message, 'RFQ submitted to Business Central.', 'success');
+      await refresh();
+    } catch (error) {
+      notice(message, error.message, 'error');
+    } finally {
+      submit.disabled = false;
+    }
+  };
+
+  function selectTask(id) {
+    if (selectedId === id) return;
+    selectedId = id;
+    renderedVersion = undefined;
+    editing = false;
+    notice(byId('review-message'), '');
+    renderTasks(latestTasks);
+    renderSelected();
+  }
+
+  function renderTasks(tasks) {
+    const container = byId('tasks');
+    byId('count-active').textContent = tasks.filter(task => ['Queued','Processing'].includes(task.status)).length;
+    byId('count-review').textContent = tasks.filter(task => ['InterventionRequired','PendingReview'].includes(task.status)).length;
+    byId('count-executed').textContent = tasks.filter(task => task.status === 'Executed').length;
+    if (!tasks.length) {
+      container.replaceChildren(node('p', 'Order drafts and submitted RFQs appear here.', 'empty'));
+      return;
+    }
+    const [table, body] = makeTable(['RFQ title', 'Status', 'Order']);
+    for (const task of tasks) {
+      const row = body.insertRow();
+      const choice = node('button', task.rfqTitle, 'task-link');
+      choice.type = 'button';
+      choice.setAttribute('aria-pressed', String(task.id === selectedId));
+      row.classList.toggle('current', task.id === selectedId);
+      choice.onclick = () => { selectTask(task.id); byId('review').scrollIntoView({block: 'start'}); };
+      cells(row, [choice, statusPill(task.status), task.createdPoNo || '—']);
+    }
+    container.replaceChildren(table);
+  }
+
+  function parseJson(value, fallback) {
+    try { return value ? JSON.parse(value) : fallback; }
+    catch { return fallback; }
+  }
+
+  function renderMatrix(matrix) {
+    const section = node('div', null, 'matrix');
+    const suppliers = matrix.suppliers || [];
+    if (!matrix.rows?.length) return section;
+    const [table, body] = makeTable([
+      'BC item', 'Last Direct Cost (' + (matrix.currencyCode || 'LCY') + ')',
+      ...suppliers.map(supplier => supplier.vendorName), 'Lowest unit quote',
+    ]);
+    for (const item of matrix.rows) {
+      const description = node('div');
+      description.append(node('strong', item.itemNo), node('div', item.description, 'muted'));
+      const winning = suppliers.find(supplier => supplier.key === item.winningSupplierKey);
+      const prices = suppliers.map(supplier => {
+        const offer = item.offers?.[supplier.key];
+        if (!offer) return '—';
+        const price = node('div', null, 'offer');
+        price.append(node('span', money.format(offer.unitCost), 'num'));
+        if (offer.variance != null) {
+          price.append(node('span', percent.format(offer.variance) + '%', 'pill ' + (offer.priceAlert ? 'alert' : '')));
+        }
+        price.append(node('span', 'Qty ' + offer.quantity, 'muted small'));
+        return price;
+      });
+      const baseline = item.historicalCost > 0 ? money.format(item.historicalCost) : 'No history';
+      cells(body.insertRow(), [description, node('span', baseline, 'num'), ...prices, winning?.vendorName]);
+    }
+    cells(body.insertRow(), ['Complete quote total', '—', ...suppliers.map(supplier => {
+      if (supplier.totalCost == null) return '—';
+      const recommended = supplier.key === matrix.winningSupplierKey;
+      return node('strong', money.format(supplier.totalCost) + (recommended ? ' · Recommended' : ''), 'num');
+    }), '—']);
+    const scroll = node('div', null, 'scroll');
+    scroll.append(table);
+    section.append(scroll);
+    return section;
+  }
+
+  function reviewField(form, labelText, id, value) {
+    const label = node('label', labelText);
+    label.htmlFor = id;
+    const input = node('textarea');
+    input.id = id;
+    input.rows = 4;
+    input.value = value;
+    input.addEventListener('input', () => { editing = true; });
+    form.append(label, input);
+    return input;
+  }
+
+  function renderCopyReview(proposal) {
+    const summary = node('div');
+    summary.append(node('p', `Supplier ${proposal.vendorName || proposal.vendorNo} · ${proposal.currencyCode || 'LCY'}`));
+    const tax = proposal.pricesIncludingVat ? ' incl. VAT' : ' excl. VAT';
+    const [table, body] = makeTable(['Type', 'No.', 'Description', 'Location', 'Qty', 'Unit', 'Unit cost' + tax, 'Discount']);
+    for (const line of proposal.lines || []) {
+      cells(body.insertRow(), [
+        line.type, line.no, line.description, line.locationCode || '—', line.quantity,
+        line.unitOfMeasure || '—', money.format(line.unitCost), line.lineDiscountPercent + '%',
+      ]);
+    }
+    const scroll = node('div', null, 'matrix scroll');
+    scroll.append(table);
+    summary.append(scroll);
+    return summary;
+  }
+
+  function renderSelected() {
+    const task = latestTasks.find(entry => entry.id === selectedId);
+    if (!task || task.reviewVersion === renderedVersion) return;
+    if (editing) {
+      notice(byId('review-message'), 'This RFQ changed in Business Central. Reopen it before submitting your edits.', 'error');
+      return;
+    }
+    renderedVersion = task.reviewVersion;
+    const content = byId('review-content');
+    const proposal = parseJson(task.proposedPoJson, {});
+    const isCopy = Boolean(proposal.sourceOrderNo);
+    const meta = node('div', null, 'review-meta');
+    meta.append(statusPill(task.status));
+    if (task.hasPriceAlert) meta.append(node('span', 'Price increase above 5%', 'pill alert'));
+    if (!isCopy && task.agentReasoning) meta.append(node('span', 'Confidence ' + Math.round(task.confidenceScore * 100) + '%', 'pill'));
+    content.replaceChildren(node('h3', task.rfqTitle), meta);
+    const matrix = parseJson(task.comparisonMatrixJson, {});
+    if (task.agentReasoning && !matrix.issues?.length) content.append(node('p', task.agentReasoning));
+    if (task.errorMessage) content.append(node('p', task.errorMessage, 'notice error'));
+    content.append(isCopy ? renderCopyReview(proposal) : renderMatrix(matrix));
+    if (matrix.issues?.length) {
+      const list = node('ul', null, 'notice');
+      matrix.issues.forEach(issue => list.append(node('li', issue)));
+      content.append(list);
+    }
+    if (task.createdPoNo) content.append(node('p', 'Purchase order ' + task.createdPoNo, 'notice success'));
+    const canResumePriceReview = task.status === 'Failed' && task.priceOverrideOnly;
+    if (!['PendingReview','InterventionRequired'].includes(task.status) && !canResumePriceReview) return;
+
+    const form = node('form', null, 'review-form');
+    const isApproval = task.status === 'PendingReview';
+    let field;
+    let checkbox;
+    if (isApproval && !isCopy) {
+      field = reviewField(form, 'Proposed purchase order JSON', 'proposal', JSON.stringify(proposal, null, 2));
+      field.className = 'json';
+    } else if (!isApproval) {
+      const currentNote = task.humanOverrideNote || '';
+      const labelText = task.priceOverrideOnly ? 'Price override note' : 'Clarification or override note';
+      field = reviewField(form, labelText, 'override-note', currentNote.replace(priceOverride, ''));
+      field.required = true;
+      field.maxLength = 1024;
+      field.placeholder = 'Enter a BC item number, confirm a quantity, or explain an approved increase.';
+      if (task.hasPriceAlert) {
+        const label = node('label', null, 'check');
+        checkbox = node('input');
+        checkbox.type = 'checkbox';
+        checkbox.checked = currentNote.startsWith(priceOverride);
+        checkbox.required = task.priceOverrideOnly;
+        checkbox.onchange = () => { editing = true; };
+        label.append(checkbox, node('span', 'Approve price increases above 5% for this RFQ'));
+        form.append(label);
+      }
+    }
+    const interventionLabel = task.priceOverrideOnly ? 'Confirm price override' : 'Submit intervention reply';
+    const submitLabel = isApproval ? 'Approve & Create Purchase Order in BC' : interventionLabel;
+    const submit = node('button', submitLabel, 'button');
+    const reload = node('button', 'Load latest review', 'button secondary');
+    reload.type = 'button';
+    reload.onclick = () => { editing = false; renderedVersion = undefined; notice(byId('review-message'), ''); refresh(); };
+    const controls = node('div', null, 'review-meta');
+    controls.append(submit, reload);
+    form.append(controls);
+    form.onsubmit = async event => {
+      event.preventDefault();
+      submit.disabled = true;
+      reload.disabled = true;
+      const message = byId('review-message');
+      try {
+        const body = {reviewVersion: task.reviewVersion};
+        if (isApproval) {
+          if (!isCopy) {
+            JSON.parse(field.value);
+            body.proposedPoJson = field.value;
+          }
+          submit.textContent = 'Creating purchase order…';
+          form.setAttribute('aria-busy', 'true');
+        } else {
+          body.note = field.value;
+          body.approvePriceIncreases = checkbox?.checked || false;
+        }
+        // The revision stays attached to the snapshot the human saw, even
+        // during polling. The bound action checks it under BC's SQL lock.
+        const result = await post(routes + '/tasks/' + task.id + (isApproval ? '/approve' : '/intervene'), body);
+        if (selectedId === task.id) {
+          editing = false;
+          latestTasks = latestTasks.map(entry => entry.id === task.id ? result : entry);
+          renderSelected();
+          const outcome = result.alreadyCreated
+            ? 'Purchase order ' + result.createdPoNo + ' is already linked to this review.'
+            : 'Created purchase order ' + result.createdPoNo + '.';
+          const reply = task.priceOverrideOnly
+            ? 'Price override recorded. Checking the saved comparison.'
+            : 'Reply sent. The RFQ has been queued for reassessment.';
+          notice(message, isApproval ? outcome : reply, 'success');
+        }
+        await refresh();
+      } catch (error) {
+        if (selectedId === task.id) notice(message, error.message, 'error');
+      } finally {
+        form.removeAttribute('aria-busy');
+        submit.textContent = submitLabel;
+        submit.disabled = false;
+        reload.disabled = false;
+      }
+    };
+    content.append(form);
+  }
+
+  async function createCopyReview(order, button) {
+    if (draftingOrder) return;
+    draftingOrder = true;
+    button.disabled = true;
+    button.textContent = 'Preparing review…';
+    const message = byId('order-action-message');
+    notice(message, '');
+    try {
+      const draft = await post(routes + '/purchase-orders/' + order.id + '/copy-review', {});
+      latestTasks = [draft, ...latestTasks.filter(task => task.id !== draft.id)];
+      selectTask(draft.id);
+      byId('review').scrollIntoView({block: 'start'});
+      await refresh(false);
+    } catch (error) {
+      notice(message, error.message, 'error');
+    } finally {
+      draftingOrder = false;
+      button.disabled = false;
+      button.textContent = 'Create from order';
+    }
+  }
+
+  function renderOrders(orders, query) {
+    const destination = byId('purchase-orders');
+    if (!orders.length) {
+      const emptyText = query ? 'No purchase orders match this search.' : 'There are no purchase orders in this BC company.';
+      destination.replaceChildren(node('p', emptyText, 'empty'));
+      return;
+    }
+    const [table, body] = makeTable(['Order', 'Supplier', 'Order date', 'Status', 'Amount incl. VAT', 'Action']);
+    for (const order of orders) {
+      const amount = order.amountIncludingVat == null ? '—' : money.format(order.amountIncludingVat) + ' ' + (order.currencyCode || 'LCY');
+      const copy = node('button', 'Create from order', 'button secondary');
+      copy.type = 'button';
+      copy.setAttribute('aria-label', `Create from order ${order.no}`);
+      copy.onclick = () => createCopyReview(order, copy);
+      cells(body.insertRow(), [order.no, order.buyFromVendorName || order.buyFromVendorNo,
+        order.orderDate, statusPill(order.status), node('span', amount, 'num'), copy]);
+    }
+    destination.replaceChildren(table);
+  }
+
+  async function refreshOrders(query = orderSearch) {
+    if (ordersRequest && query === orderSearch) return;
+    ordersRequest?.abort();
+    const changed = query !== orderSearch;
+    orderSearch = query;
+    lastOrdersRefresh = Date.now();
+    const controller = new AbortController();
+    ordersRequest = controller;
+    const destination = byId('purchase-orders');
+    const status = byId('order-status');
+    if (changed) destination.replaceChildren();
+    if (!destination.hasChildNodes()) status.textContent = query ? 'Searching purchase orders…' : 'Loading purchase orders…';
+    destination.setAttribute('aria-busy', 'true');
+
+    try {
+      const search = query ? '?' + new URLSearchParams({q: query}) : '';
+      const orders = await request(routes + '/purchase-orders' + search, {signal: controller.signal});
+      // A response for a cleared or replaced search can arrive after a newer
+      // request. Keep the table attached to the current Business Central query.
+      if (ordersRequest !== controller) return;
+      renderOrders(orders, query);
+      const count = orders.length;
+      status.textContent = count ? `Showing ${count} purchase order${count === 1 ? '' : 's'}.` : '';
+      if (query && count === 50) status.textContent += ' Refine the search to narrow the list.';
+    } catch (error) {
+      if (ordersRequest === controller) status.textContent = error.message;
+    } finally {
+      if (ordersRequest === controller) {
+        ordersRequest = undefined;
+        destination.removeAttribute('aria-busy');
+      }
+    }
+  }
+
+  const orderInput = byId('order-query');
+  const clearOrderSearch = byId('clear-order-search');
+  byId('order-search').onsubmit = event => {
+    event.preventDefault();
+    refreshOrders(orderInput.value.trim());
+  };
+  orderInput.oninput = () => {
+    clearOrderSearch.hidden = !orderInput.value;
+    if (!orderInput.value && orderSearch) refreshOrders('');
+  };
+  clearOrderSearch.onclick = () => {
+    orderInput.value = '';
+    clearOrderSearch.hidden = true;
+    orderInput.focus();
+    refreshOrders('');
+  };
+
+  async function refresh(includeOrders = true) {
+    if (includeOrders) refreshOrders();
+    if (refreshing) return;
+    refreshing = true;
+    try {
+      const results = await Promise.allSettled([request('/api/health'), request(routes + '/tasks')]);
+      const [health, tasks] = results;
+      const connection = byId('connection');
+      const connected = health.status === 'fulfilled';
+      connection.textContent = connected ? 'BC connected' : 'BC unavailable';
+      connection.className = 'pill ' + (connected ? 'ok' : 'alert');
+      const failed = results.find(result => result.status === 'rejected');
+      const note = failed ? failed.reason.message : (!health.value.modelConfigured
+        ? 'Set the model credentials in worker/.env and restart the worker to assess supplier quotes.' : '');
+      notice(byId('connection-note'), note, failed ? 'error' : '');
+      if (tasks.status === 'fulfilled') {
+        latestTasks = tasks.value;
+        selectedId ||= latestTasks[0]?.id;
+        renderTasks(latestTasks);
+        renderSelected();
+      }
+    } finally {
+      refreshing = false;
+    }
+  }
+
+  byId('refresh').onclick = () => refresh();
+  refresh();
+  setInterval(() => {
+    if (!document.hidden && !byId('review-content').querySelector('form[aria-busy="true"]')) {
+      // Keep the default listing current without running every field filter
+      // over and over while a purchaser is reviewing search results.
+      refresh(!orderSearch && Date.now() - lastOrdersRefresh >= 30000);
+    }
+  }, 10000);
+</script>
+</body>
+</html>
+

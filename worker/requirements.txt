@@ -1,0 +1,10 @@
+fastapi
+uvicorn
+python-multipart
+requests
+requests-negotiate-sspi
+openai
+python-dotenv
+pypdf
+openpyxl
+

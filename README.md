@@ -1,0 +1,74 @@
+# Supplier RFQ Comparison Agent
+
+Supplier RFQ Comparison Agent is a local purchasing portal connected to Microsoft Dynamics 365 Business Central 28. It helps you prepare purchase orders from supplier quotes or reorder from an existing purchase order.
+
+| Workflow | What it does |
+| --- | --- |
+| **Compare supplier quotes** | Upload PDF, Excel, or CSV quotes. The portal extracts the quoted lines, matches suppliers and items to Business Central records, compares prices with historical costs, and proposes an order. Price increases above 5% and unresolved matches need your review. |
+| **Reorder from an existing purchase order** | Search by order number, supplier name, or supplier number. Choose **Create from order** to save a review draft using the source order's supplier, currency, quantities, and prices. |
+
+In both workflows, you review and approve the draft. Business Central then creates a new open purchase order and records its number in the portal.
+
+## Start the app
+
+Open PowerShell at the repository root. Start the local Business Central 28 service (`BC280`) and use a Windows account with access to the target Business Central company. If you already have a running worker, stop it with **Ctrl+C** in its terminal before starting it again.
+
+1. **Set up Python once.** Use Python 3.11 on Windows. If `worker\.venv` already exists and its dependencies are installed, skip this step.
+
+   ```powershell
+   python -m venv .\worker\.venv
+   .\worker\.venv\Scripts\python.exe -m pip install -r .\worker\requirements.txt
+   ```
+
+2. **Configure the worker.** If `worker\.env` is missing, copy the [example](worker/.env.example).
+
+   ```powershell
+   Copy-Item .\worker\.env.example .\worker\.env
+   ```
+
+   Put your Groq API key in `LLM_API_KEY`. Keep `BC_SERVER=http://localhost:7048/BC280` and `PORT=8020` for the supplied local setup. If the server lists more than one company, set `BC_COMPANY_ID` to the target company's GUID. For Ollama or vLLM, use the corresponding settings in the example and specify a model that supports tool calls. Restart the worker after changing the file.
+
+3. **Run the worker.** Keep this terminal open.
+
+   ```powershell
+   .\worker\.venv\Scripts\python.exe -m worker.agent
+   ```
+
+4. **Open the portal.** The [RFQ portal](http://127.0.0.1:8020/) should show **BC connected**. The [health endpoint](http://127.0.0.1:8020/api/health) reports the company ID and whether the worker found model settings.
+
+## Install the BC extension on a fresh instance
+
+BC280 already has the extension installed in the local development environment. On a fresh instance, open this repository in VS Code with the AL Language extension. Run **AL: Download Symbols** from the Command Palette, then publish using **Local BC280** in [launch.json](.vscode/launch.json). That profile uses Windows authentication on developer port `7049`. The Python worker uses the Business Central API on port `7048`.
+
+Keep the Business Central task scheduler enabled. In **Extension Management**, select **Supplier RFQ Comparison Agent**, choose **Configure**, and enable **Allow HttpClient Requests** for its webhook. If the server blocks the loopback request, have the BC administrator check whether `127.0.0.1` is allowed by `NavHttpClientAntiSSRFAllowedAddresses`. [Microsoft HttpClient documentation](https://learn.microsoft.com/en-us/dynamics365/business-central/dev-itpro/developer/methods-auto/httpclient/httpclient-post-method) · [Business Central server settings for loopback requests](https://learn.microsoft.com/en-us/dynamics365/release-plan/2026wave1/smb/dynamics365-business-central/get-more-secure-outgoing-http-calls-default)
+
+## Make an order from an existing purchase order
+
+1. In **Business Central purchase orders**, search by order number or supplier and choose **Create from order**.
+2. Review the saved draft in **Order review**. Check the supplier, currency, quantities, unit costs, and discounts against the source order.
+3. Choose **Approve & Create Purchase Order in BC** to create a new open order. If the source changed while you were reviewing it, start a new review from the purchase-order list.
+
+## Try the sample RFQ
+
+1. Generate the three files if the local `sample_quotes` folder is empty. The command below uses the configured Business Central company.
+2. In **New RFQ**, enter a title and upload all three files from `sample_quotes`. Choose **Submit to Business Central**.
+3. Open the RFQ in the queue. The samples include a price increase of about 12% and a line described without its BC item number. If the RFQ needs intervention, review the comparison, confirm any unresolved item number in the reply, and select **Approve price increases above 5% for this RFQ** if you accept the sample increase.
+4. When the RFQ is ready for approval, check the vendor and proposed lines. **Approve & Create Purchase Order in BC** creates an actual purchase order in the selected company. Use a test company when practicing this step.
+
+If the saved comparison only needs a price override, select the checkbox and choose **Confirm price override**. The worker uses the saved quotes and checks them against current Business Central records, including when a previous reassessment failed with a model rate limit.
+
+Run this from the repository root to generate samples using current items, vendors, and costs. Keep the generated files in your local workspace.
+
+```powershell
+.\worker\.venv\Scripts\python.exe -m worker.generate_sample_quotes
+```
+
+## Troubleshooting
+
+| Symptom | What to check |
+| --- | --- |
+| The portal does not open | Check that the worker is running and listening on `127.0.0.1:8020`. If the terminal says the port is in use, look for a worker already running there. |
+| The portal says **BC unavailable** | Check the BC280 service and `BC_SERVER`. Confirm the extension is installed and the Windows account running Python has access to the company. |
+| An RFQ fails with a model configuration error | Check `LLM_API_KEY`, `LLM_BASE_URL`, and `LLM_MODEL`. Restart the worker and submit a new RFQ. |
+| An RFQ stays queued or reports a webhook error | Check the worker log, the Business Central task scheduler, and the extension's outbound HTTP setting. The deployed extension calls `http://127.0.0.1:8020/webhook/rfq-task`. |
+| The BC web client returns HTTP 500 | Check the local IIS-hosted BC web client separately. The RFQ portal connects through the BC API, so check its health endpoint directly. |

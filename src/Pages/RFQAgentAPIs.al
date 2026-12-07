@@ -22,6 +22,7 @@ page 50300 "RFQ Agent Task API"
                 field(reviewVersion; ReviewVersion) { Editable = false; }
                 field(entryNo; Rec."Entry No.") { Editable = false; }
                 field(rfqTitle; Rec."RFQ Title") {  }
+                field(submittedBy; Rec."Submitted By") { }
                 field(status; Rec.Status) {  }
                 field(selectedVendorNo; Rec."Selected Vendor No.") {  }
                 field(confidenceScore; Rec."Confidence Score") {  }
@@ -32,10 +33,23 @@ page 50300 "RFQ Agent Task API"
                 field(createdPoNo; Rec."Created PO No.") { Editable = false; }
                 field(sourceOrderId; Rec."Source Purchase Order ID") { Editable = false; }
                 field(priceOverrideOnly; PriceOverrideOnly) { Editable = false; }
+                field(assessmentAttempts; Rec."Assessment Attempts") { }
+                field(nextAssessmentAt; Rec."Next Assessment At") { }
+                field(leaseUntil; Rec."Assessment Lease Until") { }
+                field(leaseToken; Rec."Assessment Lease Token") { }
+                field(extractionCacheJson; ExtractionCache)
+                {
+                    trigger OnValidate()
+                    begin
+                        Rec.WriteBlobText(Rec.FieldNo("Extraction Cache JSON"), ExtractionCache);
+                    end;
+                }
                 field(parsedQuotesJson; ParsedQuotes)
                 {
                     trigger OnValidate()
                     begin
+                        if Rec."Entry No." <> 0 then
+                            Error('Source quotes are fixed when the RFQ is submitted.');
                         Rec.WriteBlobText(Rec.FieldNo("Parsed Quotes JSON"), ParsedQuotes);
                     end;
                 }
@@ -63,6 +77,7 @@ page 50300 "RFQ Agent Task API"
         ProposedPO: Text;
         ReviewVersion: Text;
         PriceOverrideOnly: Boolean;
+        ExtractionCache: Text;
 
     trigger OnAfterGetRecord()
     begin
@@ -70,6 +85,7 @@ page 50300 "RFQ Agent Task API"
         ComparisonMatrix := Rec.ReadBlobText(Rec.FieldNo("Comparison Matrix JSON"));
         PriceOverrideOnly := Rec.PriceOverrideOnly(ComparisonMatrix);
         ProposedPO := Rec.ReadBlobText(Rec.FieldNo("Proposed PO JSON"));
+        ExtractionCache := Rec.ReadBlobText(Rec.FieldNo("Extraction Cache JSON"));
         ReviewVersion := Format(Rec.SystemRowVersion, 0, 9);
     end;
 
@@ -87,6 +103,8 @@ page 50300 "RFQ Agent Task API"
         // Clients may claim and assess tasks. Only the bound human actions
         // can requeue an intervention or transition a proposal to Executed.
         Stored.Get(Rec."Entry No.");
+        if (Rec."Submitted By" <> Stored."Submitted By") or (Rec."Human Override Note" <> Stored."Human Override Note") then
+            Error('Use the intervention action to record a response.');
         if not IsNullGuid(Stored."Source Purchase Order ID") then
             Error('Use the approval action for a purchase order copy.');
         if Stored.Status <> Rec.Status then
@@ -94,32 +112,31 @@ page 50300 "RFQ Agent Task API"
                 Stored.Status::Queued:
                     Rec.TestField(Status, Rec.Status::Processing);
                 Stored.Status::Processing:
-                    if not (Rec.Status in [Rec.Status::InterventionRequired, Rec.Status::PendingReview, Rec.Status::Failed]) then
+                    if not (Rec.Status in [Rec.Status::Queued, Rec.Status::InterventionRequired, Rec.Status::PendingReview, Rec.Status::Failed]) then
                         Error('Invalid assessment result.');
                 else
                     Error('Use the review action for this RFQ.');
             end
         else
-            if Stored.Status in [Stored.Status::Executed, Stored.Status::Rejected, Stored.Status::Failed] then
-                Error('This RFQ is closed.');
+            if Stored.Status <> Stored.Status::Processing then
+                Error('Only an active assessment can update an RFQ.');
         exit(true);
     end;
 
     [ServiceEnabled]
-    procedure ApproveAndCreatePO(var ActionContext: WebServiceActionContext; expectedVersion: Text; proposedPoJson: Text)
+    procedure ApproveAndCreatePO(var ActionContext: WebServiceActionContext; expectedVersion: Text; proposedPoJson: Text; portalActor: Text; approvalNote: Text; approvePriceIncreases: Boolean)
     var
         Executor: Codeunit "RFQ PO Proposal Executor";
     begin
         CheckReviewVersion(expectedVersion);
-        if IsNullGuid(Rec."Source Purchase Order ID") then
-            Rec.WriteBlobText(Rec.FieldNo("Proposed PO JSON"), proposedPoJson);
-        Executor.CreateLockedPurchaseOrder(Rec, proposedPoJson);
+        Executor.CreateLockedPurchaseOrder(Rec, proposedPoJson, portalActor, approvalNote, approvePriceIncreases);
         SetUpdated(ActionContext);
     end;
 
     [ServiceEnabled]
-    procedure SubmitInterventionReply(var ActionContext: WebServiceActionContext; expectedVersion: Text; humanOverrideNote: Text)
+    procedure SubmitInterventionReply(var ActionContext: WebServiceActionContext; expectedVersion: Text; humanOverrideNote: Text; portalActor: Text)
     var
+        Audit: Codeunit "RFQ Audit";
         OnlyPriceOverride: Boolean;
     begin
         CheckReviewVersion(expectedVersion);
@@ -132,9 +149,31 @@ page 50300 "RFQ Agent Task API"
             Error('Confirm the price increase before resuming this review.');
         Rec."Human Override Note" := CopyStr(humanOverrideNote, 1, MaxStrLen(Rec."Human Override Note"));
         Rec.TestField("Human Override Note");
-        Rec.Status := Rec.Status::Queued;
-        Clear(Rec."Error Message");
+        Rec.ResetAssessment();
         Rec.Modify(true);
+        if humanOverrideNote.StartsWith('[Price increases approved]') then
+            Audit.RecordEvent(Rec, 'Price override', portalActor, humanOverrideNote)
+        else
+            Audit.RecordEvent(Rec, 'Clarification', portalActor, humanOverrideNote);
+        SetUpdated(ActionContext);
+    end;
+
+    [ServiceEnabled]
+    procedure RetryAssessment(var ActionContext: WebServiceActionContext; expectedVersion: Text; portalActor: Text)
+    var
+        Audit: Codeunit "RFQ Audit";
+    begin
+        CheckReviewVersion(expectedVersion);
+        if not (Rec.Status in [Rec.Status::Failed, Rec.Status::InterventionRequired]) then
+            Error('This RFQ is not waiting for reassessment.');
+        if not IsNullGuid(Rec."Source Purchase Order ID") then
+            Error('Order copies do not have a quote assessment.');
+        Rec.TestField("Created PO No.", '');
+        if Rec.ReadBlobText(Rec.FieldNo("Parsed Quotes JSON")) = '' then
+            Error('This RFQ has no saved quotes to reassess.');
+        Rec.ResetAssessment();
+        Rec.Modify(true);
+        Audit.RecordEvent(Rec, 'Retry assessment', portalActor, '');
         SetUpdated(ActionContext);
     end;
 
@@ -183,6 +222,7 @@ page 50301 "RFQ Item Cost API"
                 field(vendorNo; Rec."Vendor No.") {  }
                 field(inventory; Rec.Inventory) {  }
                 field(blocked; Rec.Blocked) {  }
+                field(purchasingBlocked; Rec."Purchasing Blocked") { }
                 field(baseUnitOfMeasure; Rec."Base Unit of Measure") {  }
             }
         }
@@ -251,12 +291,12 @@ page 50303 "RFQ Purchase Order API"
     }
 
     [ServiceEnabled]
-    procedure CreateCopyReview(var ActionContext: WebServiceActionContext; draftId: Guid)
+    procedure CreateCopyReview(var ActionContext: WebServiceActionContext; draftId: Guid; portalActor: Text)
     var
         Draft: Record "RFQ Agent Staging";
         OrderCopy: Codeunit "RFQ Purchase Order Copy";
     begin
-        OrderCopy.CreateReview(Rec, Draft, draftId);
+        OrderCopy.CreateReview(Rec, Draft, draftId, portalActor);
         // The action starts on the source order but creates an RFQ review
         // record, which the client addresses by its new staging SystemId.
         ActionContext.SetObjectType(ObjectType::Page);

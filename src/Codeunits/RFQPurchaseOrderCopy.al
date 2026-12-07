@@ -2,7 +2,7 @@
 // records the source document and line revisions before any order is created.
 codeunit 50304 "RFQ Purchase Order Copy"
 {
-    internal procedure CreateReview(SourceOrder: Record "Purchase Header"; var Draft: Record "RFQ Agent Staging"; DraftId: Guid)
+    internal procedure CreateReview(SourceOrder: Record "Purchase Header"; var Draft: Record "RFQ Agent Staging"; DraftId: Guid; PortalActor: Text)
     var
         Snapshot: Text;
     begin
@@ -12,6 +12,7 @@ codeunit 50304 "RFQ Purchase Order Copy"
 
         Draft.Init();
         Draft.SystemId := DraftId;
+        Draft."Submitted By" := CopyStr(PortalActor, 1, MaxStrLen(Draft."Submitted By"));
         Draft."RFQ Title" := CopyStr(StrSubstNo('Copy purchase order %1', SourceOrder."No."), 1, MaxStrLen(Draft."RFQ Title"));
         Draft."Source Purchase Order ID" := SourceOrder.SystemId;
         Draft.Validate("Selected Vendor No.", SourceOrder."Buy-from Vendor No.");

@@ -18,7 +18,16 @@ page 50305 "RFQ Company Settings API"
         {
             field(id; Rec.SystemId) { }
             field(localCurrencyCode; Rec."LCY Code") { }
+            field(purchasingWorkDate; PurchasingWorkDate) { }
         }
     }
+
+    trigger OnAfterGetRecord()
+    begin
+        PurchasingWorkDate := WorkDate();
+    end;
+
+    var
+        PurchasingWorkDate: Date;
 }
 

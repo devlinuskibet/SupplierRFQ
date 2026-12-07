@@ -1,0 +1,19 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Local BC280",
+      "type": "al",
+      "request": "launch",
+      "environmentType": "OnPrem",
+      "server": "http://localhost",
+      "serverInstance": "BC280",
+      "port": 7049,
+      "authentication": "Windows",
+      "startupObjectId": 50304,
+      "startupObjectType": "Page",
+      "launchBrowser": true,
+      "tenant": "default"
+    }
+  ]
+}

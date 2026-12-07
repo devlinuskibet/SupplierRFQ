@@ -1,0 +1,9 @@
+.alpackages/
+*.app
+.venv/
+__pycache__/
+worker/.env
+*.log
+/.snapshots/
+/sample_quotes/
+
